@@ -2,6 +2,14 @@
 
 **Estado:** somente planejamento; nenhum deploy realizado. Produção NO-GO. Use este documento com o [roteiro de homologação de segurança](security-hardening/homologacao.md) e o [registro da release](release-pre-homologacao/README.md).
 
+## Saúde do backend (preparação local)
+
+`GET /internal/health/live` indica apenas que o processo Spring está atendendo requisições: retorna HTTP 200 com `{"status":"UP"}` e `Cache-Control: no-store`, sem consultar PostgreSQL, Flyway ou SMTP. Essa é a rota candidata a uma futura probe de liveness do Cloud Run; nenhuma probe cloud está configurada nesta etapa. A rota permite somente GET anônimo e não expõe detalhes do ambiente.
+
+`GET /api/health` continua sendo o diagnóstico de disponibilidade funcional: consulta o banco, conserva o cache de três segundos e retorna 503 quando a conexão falha. O `HEALTHCHECK` da imagem Docker permanece nessa rota, pois o Docker Compose exige backend funcional antes de iniciar frontend e Nginx. Assim, durante uma indisponibilidade transitória do banco, o processo pode permanecer vivo enquanto o diagnóstico funcional indica falha.
+
+O startup ainda inclui Flyway e validação Hibernate antes de a aplicação aceitar requisições. Uma estratégia separada de readiness e de execução de migrations depende das próximas etapas de arquitetura; não se deve usar liveness como prova de disponibilidade do banco. A periodicidade de probes na nuvem deverá considerar o consumo de conexões e a suspensão do Neon Free.
+
 ## Arquitetura atual
 
 O monorepo produz duas imagens. O serviço **frontend** (Next.js 16, Node 22, porta 3000) pode ser público em HTTPS. O serviço **backend** (Spring Boot 4, Java 21, porta 8080) deve exigir IAM; conceda `roles/run.invoker` apenas à identidade de execução do frontend. O navegador chama `/api/*` na origem do frontend. O route handler Next obtém um ID token do metadata server com audience da URL do backend e o envia em `X-Serverless-Authorization`. O JWT da aplicação, cookies, CSRF e streaming PDF/CSV passam separadamente. O navegador não recebe o token IAM nem acessa o Neon diretamente.
