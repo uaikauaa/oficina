@@ -5,6 +5,8 @@ import org.springframework.boot.flyway.autoconfigure.FlywayMigrationStrategy;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.flywaydb.core.api.MigrationInfo;
@@ -78,14 +80,29 @@ public class FlywayConfig {
                 || "true".equalsIgnoreCase(environment.getProperty("spring.flyway.out-of-order", "false"))) {
             throw new IllegalStateException("Cloud Flyway validation cannot ignore, target or reorder migrations");
         }
+        if (environment.getProperty("spring.datasource.hikari.jdbc-url") != null
+                || environment.getProperty("spring.datasource.hikari.data-source-class-name") != null
+                || environment.getProperty("spring.datasource.hikari.driver-class-name") != null
+                || environment.getProperty("spring.datasource.type") != null
+                || Binder.get(environment).bind("spring.datasource.hikari.data-source-properties",
+                        Bindable.mapOf(String.class, String.class)).isBound()) {
+            throw new IllegalStateException("Cloud DataSource cannot override the verified PostgreSQL URL");
+        }
         String url = environment.getProperty("spring.datasource.url", "");
         if (!url.startsWith("jdbc:postgresql://")) throw new IllegalStateException("Cloud PostgreSQL URL required");
         URI uri = URI.create(url.substring(5));
-        if (uri.getHost() == null || uri.getRawQuery() == null
-                || Arrays.stream(uri.getRawQuery().split("&")).filter(value -> value.startsWith("sslmode=")).count() != 1
-                || Arrays.stream(uri.getRawQuery().split("&")).noneMatch("sslmode=verify-full"::equals)) {
+        if (uri.getHost() == null || uri.getUserInfo() != null || uri.getRawFragment() != null
+                || uri.getRawQuery() == null || uri.getRawQuery().isEmpty()) {
             throw new IllegalStateException("Cloud PostgreSQL requires TLS verify-full");
         }
+        boolean mode = false;
+        boolean factory = false;
+        for (String part : uri.getRawQuery().split("&", -1)) {
+            if (part.equals("sslmode=verify-full") && !mode) mode = true;
+            else if (part.equals("sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory") && !factory) factory = true;
+            else throw new IllegalStateException("Unsupported cloud PostgreSQL connection parameter");
+        }
+        if (!mode) throw new IllegalStateException("Cloud PostgreSQL requires TLS verify-full");
     }
 
     private void require(String property, String expected) {

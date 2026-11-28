@@ -144,7 +144,7 @@ public final class AdminProvisionMain {
         return value;
     }
 
-    private static void validateDestination(String url) {
+    static void validateDestination(String url) {
         if (!url.startsWith("jdbc:postgresql://")) throw new IllegalArgumentException("PostgreSQL URL required");
         URI uri = URI.create(url.substring(5));
         if (uri.getHost() == null || uri.getUserInfo() != null) throw new IllegalArgumentException("Invalid PostgreSQL host");
@@ -154,13 +154,21 @@ public final class AdminProvisionMain {
             throw new IllegalArgumentException("Credentials must be supplied separately");
         if ("true".equalsIgnoreCase(System.getenv("ADMIN_SYNTHETIC_TEST"))) {
             if (!uri.getHost().matches("oficina-test-pg-[a-z0-9]+")
-                    || !uri.getPath().matches("/oficina_test_[a-zA-Z0-9_]+"))
+                    || !uri.getPath().matches("/oficina_test_[a-zA-Z0-9_]+")
+                    || uri.getRawQuery() != null || uri.getRawFragment() != null)
                 throw new IllegalArgumentException("Synthetic provisioning requires isolated test database");
             return;
         }
         String query = uri.getRawQuery();
-        if (query == null || Arrays.stream(query.split("&")).filter("sslmode=verify-full"::equals).count() != 1
-                || Arrays.stream(query.split("&")).filter(part -> part.startsWith("sslmode=")).count() != 1)
+        if (uri.getRawFragment() != null || query == null || query.isEmpty())
             throw new IllegalArgumentException("TLS verify-full required");
+        boolean mode = false;
+        boolean factory = false;
+        for (String part : query.split("&", -1)) {
+            if (part.equals("sslmode=verify-full") && !mode) mode = true;
+            else if (part.equals("sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory") && !factory) factory = true;
+            else throw new IllegalArgumentException("Unsupported PostgreSQL connection parameter");
+        }
+        if (!mode) throw new IllegalArgumentException("TLS verify-full required");
     }
 }

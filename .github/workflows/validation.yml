@@ -38,6 +38,7 @@ jobs:
           set -euo pipefail
           node -e 'require("fs").writeFileSync(process.env.OFICINA_ACTIONS_KEY_FILE, require("crypto").randomBytes(32).toString("base64"), {mode: 0o600})'
           node scripts/build-release-images.mjs --verify-reproducible
+          sha256sum "$RUNNER_TEMP/release-images/migrations-1.oci.tar" | cut -d ' ' -f 1 > "$RUNNER_TEMP/release-images/migrations-1.oci.tar.sha256"
       - name: Gerar SBOM das tres imagens
         run: |
           set -euo pipefail
@@ -77,6 +78,7 @@ jobs:
             ${{ runner.temp }}/sbom-migrations.json
             ${{ runner.temp }}/release-images/release-manifest.json
             ${{ runner.temp }}/release-images/migrations-1.oci.tar
+            ${{ runner.temp }}/release-images/migrations-1.oci.tar.sha256
           if-no-files-found: ignore
           retention-days: 7
       - name: Remover chave efemera de build
@@ -112,18 +114,34 @@ jobs:
         with:
           name: image-audit-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/audited-images
-      - name: Verificar digest e carregar runner auditado
+      - name: Verificar OCI auditado e carregar runner
         shell: bash
         run: |
           set -euo pipefail
           expected_sha='${{ github.event.pull_request.head.sha || github.sha }}'
           manifest="$RUNNER_TEMP/audited-images/release-images/release-manifest.json"
+          archive="$RUNNER_TEMP/audited-images/release-images/migrations-1.oci.tar"
+          checksum="$RUNNER_TEMP/audited-images/release-images/migrations-1.oci.tar.sha256"
+          test -f "$manifest" && test -f "$archive" && test -f "$checksum"
           test "$(node -p 'require(process.argv[1]).sourceSha' "$manifest")" = "$expected_sha"
           digest=$(node -p 'require(process.argv[1]).images.migrations.digest' "$manifest")
-          test "$(tar -xOf "$RUNNER_TEMP/audited-images/release-images/migrations-1.oci.tar" index.json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).manifests[0].digest')" = "$digest"
-          docker load -i "$RUNNER_TEMP/audited-images/release-images/migrations-1.oci.tar"
-          test "$(docker image inspect "$digest" --format '{{.Id}}')" = "$digest"
-          echo "MIGRATION_IMAGE_DIGEST=$digest" >> "$GITHUB_ENV"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          expected_tar=$(cat "$checksum")
+          [[ "$expected_tar" =~ ^[a-f0-9]{64}$ ]]
+          test "$(sha256sum "$archive" | cut -d ' ' -f 1)" = "$expected_tar"
+          test "$(tar -xOf "$archive" index.json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).manifests[0].digest')" = "$digest"
+          manifest_blob="blobs/sha256/${digest#sha256:}"
+          test "$(tar -xOf "$archive" "$manifest_blob" | sha256sum | cut -d ' ' -f 1)" = "${digest#sha256:}"
+          config_digest=$(tar -xOf "$archive" "$manifest_blob" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).config.digest')
+          [[ "$config_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          test "$(tar -xOf "$archive" "blobs/sha256/${config_digest#sha256:}" | sha256sum | cut -d ' ' -f 1)" = "${config_digest#sha256:}"
+          loaded=$(docker load -i "$archive")
+          loaded_id=$(printf '%s\n' "$loaded" | sed -n 's/^Loaded image ID: //p')
+          [[ "$loaded_id" =~ ^sha256:[a-f0-9]{64}$ ]]
+          test "$loaded_id" = "$digest" || test "$loaded_id" = "$config_digest"
+          test "$(docker image inspect "$loaded_id" --format '{{.Id}}')" = "$loaded_id"
+          test "$(docker image inspect "$loaded_id" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$expected_sha"
+          echo "MIGRATION_IMAGE_ID=$loaded_id" >> "$GITHUB_ENV"
       - name: Java 21 para testes do runner
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
         with:
@@ -142,7 +160,7 @@ jobs:
             -e MIGRATION_DB_URL=jdbc:postgresql://127.0.0.1:5432/oficina_test_migration_ci \
             -e MIGRATION_DB_USERNAME=ci_isolado \
             -e MIGRATION_DB_PASSWORD=senha-sintetica-ci \
-            "$MIGRATION_IMAGE_DIGEST" migrate
+            "$MIGRATION_IMAGE_ID" migrate
       - name: Validar historico Flyway no banco descartavel
         shell: bash
         run: |
@@ -161,7 +179,7 @@ jobs:
             -e MIGRATION_DB_URL=jdbc:postgresql://127.0.0.1:5432/oficina_test_migration_ci \
             -e MIGRATION_DB_USERNAME=ci_isolado \
             -e MIGRATION_DB_PASSWORD=senha-sintetica-ci \
-            "$MIGRATION_IMAGE_DIGEST" validate
+            "$MIGRATION_IMAGE_ID" validate
 
   playwright:
     name: Playwright - fluxos com API mockada

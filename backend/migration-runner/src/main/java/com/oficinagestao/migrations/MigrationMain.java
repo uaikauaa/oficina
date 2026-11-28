@@ -103,7 +103,8 @@ public final class MigrationMain {
         URI uri = databaseUri(url);
         String host = uri.getHost();
         if (!(host.equals("localhost") || host.equals("127.0.0.1") || host.matches("oficina-test-pg-[a-z0-9]+"))
-                || !uri.getPath().matches("/oficina_test_[a-zA-Z0-9_]+")) {
+                || !uri.getPath().matches("/oficina_test_[a-zA-Z0-9_]+")
+                || uri.getRawQuery() != null || uri.getRawFragment() != null) {
             throw new IllegalArgumentException("Synthetic mode requires an identified test database");
         }
     }
@@ -111,11 +112,16 @@ public final class MigrationMain {
     static void requireVerifiedTls(String url) {
         URI uri = databaseUri(url);
         String query = uri.getRawQuery();
-        if (query == null || java.util.Arrays.stream(query.toLowerCase(Locale.ROOT).split("&"))
-                .filter(part -> part.startsWith("sslmode=")).count() != 1
-                || java.util.Arrays.stream(query.toLowerCase(Locale.ROOT).split("&"))
-                .noneMatch(part -> part.equals("sslmode=verify-full"))) {
+        if (uri.getRawFragment() != null || query == null || query.isEmpty()) {
             throw new IllegalArgumentException("TLS verify-full required");
         }
+        boolean mode = false;
+        boolean factory = false;
+        for (String part : query.split("&", -1)) {
+            if (part.equals("sslmode=verify-full") && !mode) mode = true;
+            else if (part.equals("sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory") && !factory) factory = true;
+            else throw new IllegalArgumentException("Unsupported PostgreSQL connection parameter");
+        }
+        if (!mode) throw new IllegalArgumentException("TLS verify-full required");
     }
 }
