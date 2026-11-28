@@ -126,20 +126,38 @@ jobs:
           test "$(node -p 'require(process.argv[1]).sourceSha' "$manifest")" = "$expected_sha"
           digest=$(node -p 'require(process.argv[1]).images.migrations.digest' "$manifest")
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          expected_platform=$(node -p 'require(process.argv[1]).inputs.platform' "$manifest")
+          test "$expected_platform" = linux/amd64
           expected_tar=$(cat "$checksum")
           [[ "$expected_tar" =~ ^[a-f0-9]{64}$ ]]
           test "$(sha256sum "$archive" | cut -d ' ' -f 1)" = "$expected_tar"
+          test "$(tar -xOf "$archive" index.json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).manifests.length')" = 1
+          test "$(tar -xOf "$archive" index.json | node -p 'const p=JSON.parse(require("fs").readFileSync(0,"utf8")).manifests[0].platform; p.os+"/"+p.architecture')" = "$expected_platform"
           test "$(tar -xOf "$archive" index.json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).manifests[0].digest')" = "$digest"
           manifest_blob="blobs/sha256/${digest#sha256:}"
           test "$(tar -xOf "$archive" "$manifest_blob" | sha256sum | cut -d ' ' -f 1)" = "${digest#sha256:}"
           config_digest=$(tar -xOf "$archive" "$manifest_blob" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).config.digest')
           [[ "$config_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           test "$(tar -xOf "$archive" "blobs/sha256/${config_digest#sha256:}" | sha256sum | cut -d ' ' -f 1)" = "${config_digest#sha256:}"
-          loaded=$(docker load -i "$archive")
-          loaded_id=$(printf '%s\n' "$loaded" | sed -n 's/^Loaded image ID: //p')
-          [[ "$loaded_id" =~ ^sha256:[a-f0-9]{64}$ ]]
-          test "$loaded_id" = "$digest" || test "$loaded_id" = "$config_digest"
-          test "$(docker image inspect "$loaded_id" --format '{{.Id}}')" = "$loaded_id"
+          layers=$(tar -xOf "$archive" "$manifest_blob" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).layers.map(layer=>layer.digest).join(" ")')
+          test -n "$layers"
+          for layer in $layers; do
+            [[ "$layer" =~ ^sha256:[a-f0-9]{64}$ ]]
+            test "$(tar -xOf "$archive" "blobs/sha256/${layer#sha256:}" | sha256sum | cut -d ' ' -f 1)" = "${layer#sha256:}"
+          done
+          command -v skopeo >/dev/null
+          skopeo --version
+          docker version --format 'Docker Server {{.Server.Version}}'
+          docker info --format 'Docker storage {{.Driver}} {{json .DriverStatus}}'
+          loaded_ref="oficina-migrations-audited:$expected_sha"
+          skopeo copy --format v2s2 "oci-archive:$archive" "docker-daemon:$loaded_ref"
+          loaded_id=$(docker image inspect "$loaded_ref" --format '{{.Id}}')
+          test "$loaded_id" = "$config_digest"
+          test "$(docker image inspect "$loaded_id" --format '{{.Os}}/{{.Architecture}}')" = "$expected_platform"
+          expected_layers=$(tar -xOf "$archive" "blobs/sha256/${config_digest#sha256:}" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).rootfs.diff_ids.join("\n")')
+          test -n "$expected_layers"
+          loaded_layers=$(docker image inspect "$loaded_id" --format '{{range .RootFS.Layers}}{{println .}}{{end}}')
+          test "$loaded_layers" = "$expected_layers"
           test "$(docker image inspect "$loaded_id" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$expected_sha"
           echo "MIGRATION_IMAGE_ID=$loaded_id" >> "$GITHUB_ENV"
       - name: Java 21 para testes do runner
@@ -155,7 +173,7 @@ jobs:
         run: |
           set -euo pipefail
           test -d backend/src/main/resources/db/migration
-          docker run --rm --network host \
+          docker run --rm --pull=never --network host \
             -e MIGRATION_SYNTHETIC_TEST=true \
             -e MIGRATION_DB_URL=jdbc:postgresql://127.0.0.1:5432/oficina_test_migration_ci \
             -e MIGRATION_DB_USERNAME=ci_isolado \
@@ -174,7 +192,7 @@ jobs:
             psql -h 127.0.0.1 -U ci_isolado -d oficina_test_migration_ci -Atc \
             "SELECT (SELECT count(*)=0 FROM usuarios) AND (SELECT count(*)=1 FROM configuracao_oficina WHERE nome_fantasia='Oficina não configurada' AND cnpj IS NULL AND email IS NULL AND responsavel IS NULL);")
           test "$clean" = t
-          docker run --rm --network host \
+          docker run --rm --pull=never --network host \
             -e MIGRATION_SYNTHETIC_TEST=true \
             -e MIGRATION_DB_URL=jdbc:postgresql://127.0.0.1:5432/oficina_test_migration_ci \
             -e MIGRATION_DB_USERNAME=ci_isolado \
