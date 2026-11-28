@@ -33,9 +33,13 @@ try {
   run('docker', ['buildx', 'create', '--name', builder, '--driver', 'docker-container', '--driver-opt', 'image=' + inputs.buildkit]);
   builderCreated = true;
   const result = { sourceSha: sha, sourceDateEpoch: Number(epoch), inputs, reproduced: process.argv.includes('--verify-reproducible'), images: {}, published: false };
-  for (const service of ['backend', 'frontend']) {
-    const dockerfile = readFileSync(path.join(workspace, service, 'Dockerfile'), 'utf8');
-    for (const base of (service === 'backend' ? [inputs.maven, inputs.java] : [inputs.node])) assert.ok(dockerfile.includes(base), 'Dockerfile/lock mismatch');
+  for (const service of ['backend', 'frontend', 'migrations']) {
+    const context = service === 'migrations' ? 'backend' : service;
+    const dockerfileName = service === 'migrations' ? 'Dockerfile.migrations' : 'Dockerfile';
+    const dockerfile = readFileSync(path.join(workspace, context, dockerfileName), 'utf8');
+    const bases = service === 'backend' ? [inputs.maven, inputs.java]
+      : service === 'migrations' ? [inputs.maven, inputs.migrationJava] : [inputs.node];
+    for (const base of bases) assert.ok(dockerfile.includes(base), 'Dockerfile/lock mismatch');
     const digests = [];
     for (let iteration = 1; iteration <= (result.reproduced ? 2 : 1); iteration++) {
       const target = path.join(output, `${service}-${iteration}.oci.tar`);
@@ -43,8 +47,9 @@ try {
         '--provenance=false', '--sbom=false', '--build-arg', 'SOURCE_DATE_EPOCH=' + epoch,
         '--build-arg', 'SOURCE_REVISION=' + sha,
         ...(service === 'frontend' ? ['--secret', 'id=next_actions_key,src=' + keyFile] : []),
+        '--file', path.join(workspace, context, dockerfileName),
         '--output', 'type=oci,dest=' + target + ',rewrite-timestamp=true',
-        '--metadata-file', path.join(output, `${service}-${iteration}.metadata.json`), path.join(workspace, service)], { stdio: 'inherit' });
+        '--metadata-file', path.join(output, `${service}-${iteration}.metadata.json`), path.join(workspace, context)], { stdio: 'inherit' });
       const index = JSON.parse(run('tar', ['-xOf', target, 'index.json']));
       assert.equal(index.manifests.length, 1, 'Exactly one platform manifest is expected');
       const digest = index.manifests[0].digest;

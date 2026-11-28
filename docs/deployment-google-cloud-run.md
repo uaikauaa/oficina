@@ -1,6 +1,14 @@
 # Preparação para homologação Google Cloud Run
 
-**Estado:** somente planejamento; nenhum deploy realizado. Produção NO-GO. Use este documento com o [roteiro de homologação de segurança](security-hardening/homologacao.md) e o [registro da release](release-pre-homologacao/README.md).
+**Estado:** implementação local candidata; nenhum deploy realizado. Produção NO-GO. Use este documento com o [roteiro de homologação de segurança](security-hardening/homologacao.md) e o [registro da release](release-pre-homologacao/README.md).
+
+**Domínio oficial futuro:** `oficinabrunosoldas.com.br`. O domínio `oficinagestao.com.br` citado em documentos históricos estava incorreto e não pertence ao projeto. A delegação no Registro.br para Cloudflare Free está em transição; nenhum DNS ou serviço cloud foi alterado nesta etapa. Durante a homologação isolada, use a URL nativa HTTPS do Cloud Run e configure CORS para essa origem exata. Não antecipe cookies compartilhados entre subdomínios nem roteie tráfego público para o domínio oficial antes da aprovação de go-live.
+
+## Migrations e conta inicial (candidatos locais)
+
+O processo separado `backend/Dockerfile.migrations` contém as 25 migrations originais. Ele aceita apenas `info`, `validate` e `migrate`, com credenciais fornecidas separadamente e URL PostgreSQL com `sslmode=verify-full` fora dos testes sintéticos. Execute `migrate` como job administrativo isolado antes do backend; valide o digest auditado, o histórico e o backup do banco de homologação antes da operação. Não execute migrations pelo backend. O perfil `prod,cloud` valida o histórico Flyway e o schema Hibernate no startup; um banco vazio, incompleto ou incompatível deve impedir o início do servidor. Não utilizar esse procedimento em Neon operacional sem aprovação própria.
+
+O perfil cloud desativa o bootstrap automático por `INITIAL_ADMIN_*`. Uma primeira conta deve ser provisionada por processo administrativo efêmero, chamando `com.oficinagestao.config.AdminProvisionMain` com `ADMIN_PROVISION_REQUESTED=true`, `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `INITIAL_ADMIN_NAME`, `INITIAL_ADMIN_EMAIL` e `INITIAL_ADMIN_PASSWORD` em ambiente privado de homologação. O comando exige TLS `verify-full`, valida a política de senha e usa BCrypt e transação. Execute apenas após a B24, com autorização específica e verificação do destino. Remova as credenciais temporárias do ambiente de execução ao concluir. Não exponha a conta ou senha em logs.
 
 ## Saúde do backend (preparação local)
 
@@ -12,7 +20,7 @@ O startup ainda inclui Flyway e validação Hibernate antes de a aplicação ace
 
 ## Arquitetura atual
 
-O monorepo produz duas imagens. O serviço **frontend** (Next.js 16, Node 22, porta 3000) pode ser público em HTTPS. O serviço **backend** (Spring Boot 4, Java 21, porta 8080) deve exigir IAM; conceda `roles/run.invoker` apenas à identidade de execução do frontend. O navegador chama `/api/*` na origem do frontend. O route handler Next obtém um ID token do metadata server com audience da URL do backend e o envia em `X-Serverless-Authorization`. O JWT da aplicação, cookies, CSRF e streaming PDF/CSV passam separadamente. O navegador não recebe o token IAM nem acessa o Neon diretamente.
+O monorepo produz duas imagens de serviço e uma imagem separada para migrations. O serviço **frontend** (Next.js 16, Node 22, porta 3000) pode ser público em HTTPS. O serviço **backend** (Spring Boot 4, Java 21, porta 8080) deve exigir IAM; conceda `roles/run.invoker` apenas à identidade de execução do frontend. O navegador chama `/api/*` na origem do frontend. O route handler Next obtém um ID token do metadata server com audience da URL do backend e o envia em `X-Serverless-Authorization`. O JWT da aplicação, cookies, CSRF e streaming PDF/CSV passam separadamente. O navegador não recebe o token IAM nem acessa o Neon diretamente.
 
 O backend usa PostgreSQL **Neon de homologação isolado**. A URL JDBC deve usar `sslmode=verify-full` com CA confiável e hostname validado. O 2FA exige SMTP de homologação. Segredos devem existir como referências separadas no Secret Manager: `JWT_SECRET`, `RATE_LIMIT_SECRET`, `SERVICE_PROXY_SECRET`, `DB_PASSWORD` e `MAIL_PASSWORD`.
 

@@ -25,7 +25,7 @@ class ProductionSecurityValidatorTest {
     private Environment environment;
 
     private static final String STRONG_SECRET = "chave-secreta-de-producao-com-mais-de-32-caracteres-para-hmac-sha256";
-    private static final String VALID_PROD_CORS = "https://app.oficinagestao.com.br";
+    private static final String VALID_PROD_CORS = "https://app.example.invalid";
 
     @BeforeEach
     void defaultLocalHttpsOptInIsDisabled() {

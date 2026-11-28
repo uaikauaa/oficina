@@ -36,13 +36,14 @@ class ProductionOpenApiSecurityTest {
 
     @Nested
     @SpringBootTest(properties = {
-            "CORS_ALLOWED_ORIGINS=https://app.oficinagestao.com.br",
+            "CORS_ALLOWED_ORIGINS=https://app.example.invalid",
             "JWT_SECRET=chave-secreta-sintetica-de-testes-com-mais-de-32-caracteres-para-ci",
             "RATE_LIMIT_SECRET=chave-sintetica-independente-do-limitador-com-32-caracteres",
             "MAIL_HOST=localhost",
             "MAIL_PORT=587",
             "MAIL_USERNAME=ci-test@oficinagestao.local",
             "MAIL_PASSWORD=ci-test-fake-password",
+            "MAIL_FROM=ci-test@example.invalid",
             "MAIL_SMTP_AUTH=true",
             "MAIL_SMTP_STARTTLS=true"
     })

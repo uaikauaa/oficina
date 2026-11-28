@@ -1,5 +1,6 @@
 package com.oficinagestao.testsupport;
 
+import com.oficinagestao.config.FlywayConfig;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -7,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,6 +26,42 @@ import static org.junit.jupiter.api.Assertions.*;
 class ProductionMigrationPathTest {
     private static String url, user, password, syntheticLocation;
     @TempDir Path directory;
+
+    @Test
+    void cloudGateAcceptsB24AndRejectsEmptyOrPendingSchema() throws Exception {
+        try (var db = new Database()) {
+            MockEnvironment cloud = new MockEnvironment();
+            cloud.setActiveProfiles("prod", "cloud");
+            cloud.setProperty("spring.flyway.enabled", "true");
+            cloud.setProperty("spring.flyway.baseline-on-migrate", "false");
+            cloud.setProperty("spring.flyway.clean-disabled", "true");
+            cloud.setProperty("spring.flyway.validate-on-migrate", "true");
+            cloud.setProperty("spring.flyway.locations", "classpath:db/migration");
+            cloud.setProperty("spring.jpa.hibernate.ddl-auto", "validate");
+            cloud.setProperty("spring.datasource.url", url + "?sslmode=verify-full");
+            FlywayConfig config = new FlywayConfig();
+            ReflectionTestUtils.setField(config, "environment", cloud);
+            config.validateCloudConfigurationBeforeStartup();
+
+            assertThrows(IllegalStateException.class, () -> config.flywayMigrationStrategy().migrate(db.production()));
+            assertEquals(0, db.jdbc.queryForObject("SELECT count(*) FROM information_schema.tables WHERE table_schema='public'", Integer.class));
+
+            db.production().migrate();
+            assertDoesNotThrow(() -> config.flywayMigrationStrategy().migrate(db.production()));
+            Path pending = directory.resolve("V25__synthetic_pending_probe.sql");
+            Files.writeString(pending, "CREATE TABLE synthetic_pending_probe (id integer PRIMARY KEY);\n");
+            Flyway withPending = Flyway.configure().dataSource(db.source)
+                    .locations("classpath:db/migration", "filesystem:" + directory.toAbsolutePath())
+                    .baselineOnMigrate(false).load();
+            assertThrows(IllegalStateException.class, () -> config.flywayMigrationStrategy().migrate(withPending));
+            assertEquals(0, db.jdbc.queryForObject("SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name='synthetic_pending_probe'", Integer.class));
+            db.jdbc.update("UPDATE flyway_schema_history SET checksum=checksum+1 WHERE version='24' AND type='SQL_BASELINE'");
+            assertThrows(IllegalStateException.class, () -> config.flywayMigrationStrategy().migrate(db.production()));
+            db.jdbc.update("UPDATE flyway_schema_history SET checksum=checksum-1 WHERE version='24' AND type='SQL_BASELINE'");
+            db.jdbc.update("INSERT INTO flyway_schema_history(installed_rank,version,description,type,script,checksum,installed_by,execution_time,success) VALUES (2,'25','synthetic future','SQL','V25__synthetic_future.sql',123,'test',1,true)");
+            assertThrows(IllegalStateException.class, () -> config.flywayMigrationStrategy().migrate(db.production()));
+        }
+    }
 
     @BeforeAll
     static void guardLocalTestServerBeforeOpeningAnyConnection() {

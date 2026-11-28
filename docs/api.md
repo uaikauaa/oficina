@@ -752,7 +752,7 @@ Valida o código de verificação de 6 dígitos enviado por e-mail para concluir
 - **Resposta Sucesso (200 OK)**:
   - **Set-Cookie (Access)**: `access_token=<JWT>; Path=/; Max-Age=900; HttpOnly; SameSite=Lax`
   - **Set-Cookie (Refresh)**: `refresh_token=<UUID>; Path=/api/auth; Max-Age=604800; HttpOnly; SameSite=Strict`
-  - **Body**: `{ "user": { "id": 1, "nome": "Proprietária", "email": "usuario@oficinagestao.com.br", "roles": ["ROLE_ADMIN"] } }`
+  - **Body**: `{ "user": { "id": 1, "nome": "Proprietária", "email": "usuario@example.invalid", "roles": ["ROLE_ADMIN"] } }`
 - **Respostas de Erro**:
   - `400 Bad Request`: Código inválido, expirado (5 minutos) ou excedido o limite de tentativas (5 tentativas).
 
