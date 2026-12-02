@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Bind Scout findings and optional owner dispositions to one exact source run."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from urllib.parse import urlparse
+
+SERVICES = ("backend", "frontend", "migrations")
+SEVERITIES = {"CRITICAL", "HIGH", "MEDIUM", "LOW", "UNSPECIFIED"}
+CVE = re.compile(r"^CVE-\d{4}-\d+$")
+SHA = re.compile(r"^[a-f0-9]{64}$")
+KNOWN_ADVISORIES = {
+    "CVE-2026-107891": "https://github.com/alpinelinux/aports/blob/3.24-stable/main/musl/APKBUILD",
+    "CVE-2026-119586": "https://www.sqlite.org/cves.html",
+}
+
+
+def fail(message):
+    raise SystemExit(message)
+
+
+def load(path):
+    return json.loads(Path(path).read_text())
+
+
+def collect(root, context, transfer):
+    reports = {}
+    flagged = {}
+    for service in SERVICES:
+        sbom = load(root / f"scout-{service}.sbom.json")
+        sarif = load(root / f"scout-{service}.sarif.json")
+        identity = load(root / f"identity-{service}.json")
+        item = transfer["images"][service]
+        if identity["manifestDigest"] != item["manifestDigest"] or identity["tarSha256"] != item["tarSha256"]:
+            fail(f"{service}: OCI identity mismatch")
+        if not isinstance(identity.get("sqliteCliPaths"), list):
+            fail(f"{service}: final filesystem inspection missing")
+        if sbom.get("source", {}).get("image", {}).get("digest") != identity["manifestDigest"] or sbom["source"]["image"].get("manifest", {}).get("config", {}).get("digest") != identity["configDigest"]:
+            fail(f"{service}: Scout SBOM identity mismatch")
+        packages = sbom.get("artifacts")
+        if not isinstance(packages, list) or len(packages) < 10:
+            fail(f"{service}: empty Scout inventory")
+        if any(not isinstance(p, dict) or any(not isinstance(p.get(k), str) or not p[k] for k in ("type", "name", "version", "purl")) for p in packages):
+            fail(f"{service}: incomplete Scout package")
+        if service == "migrations":
+            if not any(p.get("type") == "deb" for p in packages):
+                fail("migrations: OS inventory missing")
+        elif not any(p.get("type") == "apk" and p.get("name") == "musl" for p in packages):
+            fail(f"{service}: Alpine inventory missing")
+        package_by_purl = {p.get("purl"): p for p in packages if isinstance(p, dict) and p.get("purl")}
+        if len(package_by_purl) != len(packages):
+            fail(f"{service}: duplicate package PURL")
+        runs = sarif.get("runs")
+        if not isinstance(runs, list) or len(runs) != 1:
+            fail(f"{service}: SARIF runs invalid")
+        rules = runs[0].get("tool", {}).get("driver", {}).get("rules")
+        results = runs[0].get("results")
+        if not isinstance(rules, list) or not isinstance(results, list):
+            fail(f"{service}: SARIF rules/results missing")
+        rules_by_id = {r.get("id"): r for r in rules}
+        if len(rules_by_id) != len(rules):
+            fail(f"{service}: duplicate SARIF rule")
+        findings = []
+        for result in results:
+            cve = result.get("ruleId")
+            rule = rules_by_id.get(cve)
+            if not CVE.fullmatch(cve or "") or not rule:
+                fail(f"{service}: invalid SARIF rule")
+            severity = rule.get("properties", {}).get("cvssV3_severity")
+            if severity not in SEVERITIES:
+                fail(f"{service}: severity missing or unknown")
+            purls = rule.get("properties", {}).get("purls")
+            if not isinstance(purls, list) or not purls or any(purl not in package_by_purl for purl in purls):
+                fail(f"{service}: affected package absent from inventory")
+            for purl in purls:
+                package = package_by_purl[purl]
+                finding = {"service": service, "cve": cve, "purl": purl, "packageName": package.get("name"), "installedVersion": package.get("version"), "severity": severity, "fixedVersion": rule.get("properties", {}).get("fixed_version"), "manifestDigest": identity["manifestDigest"], "configDigest": identity["configDigest"], "sqliteCliPaths": identity["sqliteCliPaths"]}
+                findings.append(finding)
+                if severity in {"HIGH", "CRITICAL", "UNSPECIFIED"}:
+                    key = (service, cve, purl)
+                    if key in flagged:
+                        fail("duplicate flagged finding")
+                    flagged[key] = finding
+        reports[service] = {"identity": identity, "packageCount": len(packages), "packages": [{k: p.get(k) for k in ("type", "name", "version", "purl")} for p in packages], "findings": findings}
+    return reports, flagged
+
+
+def review(flagged, context, transfer, event):
+    data = event.get("inputs", {}).get("dispositions", "")
+    if not data:
+        if flagged:
+            fail(f"{len(flagged)} HIGH/CRITICAL/UNSPECIFIED findings require explicit owner dispositions")
+        return []
+    if os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch" or os.environ.get("GITHUB_ACTOR") != "uaikauaa" or os.environ.get("GITHUB_REF") != "refs/heads/main":
+        fail("dispositions require owner dispatch on trusted main")
+    decisions = json.loads(data)
+    if not isinstance(decisions, dict) or not isinstance(decisions.get("decisions"), list):
+        fail("disposition document malformed")
+    for field in ("sourceSha", "approvedWorkflowBlob", "runId", "runAttempt", "artifactId"):
+        if decisions.get(field) != context[field]:
+            fail(f"disposition {field} mismatch")
+    if decisions.get("reviewer") != os.environ["GITHUB_ACTOR"]:
+        fail("disposition reviewer mismatch")
+    accepted = {}
+    for item in decisions["decisions"]:
+        if not isinstance(item, dict):
+            fail("disposition item invalid")
+        key = (item.get("service"), item.get("cve"), item.get("purl"))
+        finding = flagged.get(key)
+        if not finding or key in accepted:
+            fail("unexpected or duplicate disposition")
+        if item.get("manifestDigest") != finding["manifestDigest"] or item.get("configDigest") != finding["configDigest"]:
+            fail("disposition digest mismatch")
+        if item.get("packageName") != finding["packageName"] or item.get("installedVersion") != finding["installedVersion"]:
+            fail("disposition package/version mismatch")
+        if item["cve"] == "CVE-2026-119586" and item.get("status") == "NOT_AFFECTED" and finding["sqliteCliPaths"]:
+            fail("SQLite CLI present; NOT_AFFECTED disposition cannot use CLI absence")
+        if item.get("status") not in ("FIXED", "NOT_AFFECTED") or len(item.get("reason", "")) < 20:
+            fail("disposition status/reason invalid")
+        url = urlparse(item.get("supplierAdvisory", ""))
+        evidence_hash = item.get("evidenceSha256", "")
+        if url.scheme != "https" or not url.hostname or not SHA.fullmatch(evidence_hash) or evidence_hash == "0" * 64:
+            fail("disposition evidence invalid")
+        if item["cve"] in KNOWN_ADVISORIES and item["supplierAdvisory"] != KNOWN_ADVISORIES[item["cve"]]:
+            fail("known CVE advisory mismatch")
+        accepted[key] = item
+    if set(accepted) != set(flagged):
+        fail("one or more flagged findings lack disposition")
+    return list(accepted.values())
+
+
+if __name__ == "__main__":
+    root = Path(sys.argv[1]); context = load(sys.argv[2]); transfer = load(root / "transfer-manifest.json")
+    event = load(os.environ["GITHUB_EVENT_PATH"])
+    reports, flagged = collect(root, context, transfer)
+    output = {"context": context, "scanner": "Docker Scout 1.29.0", "reports": reports, "dispositions": [], "reviewActor": None}
+    Path(sys.argv[3]).write_text(json.dumps(output, indent=2, sort_keys=True) + "\n")
+    dispositions = review(flagged, context, transfer, event)
+    output["dispositions"] = dispositions
+    output["reviewActor"] = os.environ.get("GITHUB_ACTOR") if dispositions else None
+    Path(sys.argv[3]).write_text(json.dumps(output, indent=2, sort_keys=True) + "\n")
