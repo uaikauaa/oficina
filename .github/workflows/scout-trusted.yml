@@ -1,0 +1,113 @@
+name: Docker Scout - auditoria confiavel de OCI
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: ID numerico da execucao de build a auditar novamente, sem rebuild
+        required: true
+        type: string
+      approved_source_attempt:
+        description: Numero da tentativa completa que produziu os OCI cifrados
+        required: true
+        type: string
+      approved_source_sha:
+        description: SHA imutavel do commit fonte revisado pelo proprietario
+        required: true
+        type: string
+      approved_validation_blob:
+        description: SHA Git blob de validation.yml revisado pelo proprietario no commit fonte
+        required: true
+        type: string
+      dispositions:
+        description: JSON de decisoes explicitas do proprietario para todos os achados altos, criticos ou indeterminados
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  scout-audit:
+    name: Scout confiavel - OCI exatos e disposicoes por digest
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'uaikauaa/oficina' && github.ref == 'refs/heads/main' && github.actor == 'uaikauaa' && github.triggering_actor == 'uaikauaa'
+    runs-on: ubuntu-24.04
+    environment: security-audit
+    timeout-minutes: 30
+    steps:
+      - name: Checkout do SHA imutavel que iniciou esta execucao
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Conferir origem e identidade da execucao
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/scout-intake.py preflight "$RUNNER_TEMP/scout-context.json"
+      - name: Instalar age 1.3.2 e Docker Scout 1.29.0 por checksum
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --location --silent --show-error --retry 3 -O https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-linux-amd64.tar.gz
+          echo 'cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10  age-v1.3.2-linux-amd64.tar.gz' | sha256sum --check
+          tar -xzf age-v1.3.2-linux-amd64.tar.gz age/age
+          curl --fail --location --silent --show-error --retry 3 -O https://github.com/docker/scout-cli/releases/download/v1.29.0/docker-scout_1.29.0_linux_amd64.tar.gz
+          echo '9157cdc9372b478a8cd51dd53f5e9c74a7e34056ea291c65520bf76016fa72f4  docker-scout_1.29.0_linux_amd64.tar.gz' | sha256sum --check
+          tar -xzf docker-scout_1.29.0_linux_amd64.tar.gz docker-scout
+          chmod +x age/age docker-scout
+          ./age/age --version
+          ./docker-scout version
+      - name: Baixar e validar ZIP cifrado do run exato
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/scout-intake.py download "$RUNNER_TEMP/scout-context.json" "$RUNNER_TEMP/scout-input"
+      - name: Descriptografar sem executar OCI do PR
+        env:
+          SCOUT_AGE_IDENTITY: ${{ secrets.SCOUT_AGE_IDENTITY }}
+        run: |
+          set -euo pipefail
+          test -n "${SCOUT_AGE_IDENTITY:-}" || { echo '::error::Identidade age ausente'; exit 1; }
+          umask 077
+          identity="$RUNNER_TEMP/scout-age-identity"
+          trap 'rm -f "$identity"' EXIT
+          printf '%s\n' "$SCOUT_AGE_IDENTITY" > "$identity"
+          for service in backend frontend migrations; do
+            "$RUNNER_TEMP/age/age" -d -i "$identity" -o "$RUNNER_TEMP/scout-input/$service.oci.tar" "$RUNNER_TEMP/scout-input/$service.oci.tar.age"
+          done
+      - name: Verificar tar, blobs, plataforma, config e revisao
+        run: |
+          set -euo pipefail
+          for service in backend frontend migrations; do
+            python3 scripts/ci/scout-oci.py "$RUNNER_TEMP/scout-input" "$service" "$RUNNER_TEMP/scout-input/$service.oci.tar" "$RUNNER_TEMP/scout-input/oci-$service" > "$RUNNER_TEMP/scout-input/identity-$service.json"
+            rm -f "$RUNNER_TEMP/scout-input/$service.oci.tar"
+          done
+      - name: Escanear apenas dados OCI validados com PAT limitado
+        env:
+          DOCKER_SCOUT_HUB_USER: ${{ vars.DOCKER_SCOUT_HUB_USER }}
+          DOCKER_SCOUT_HUB_PASSWORD: ${{ secrets.DOCKER_SCOUT_HUB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${DOCKER_SCOUT_HUB_USER:-}" || -z "${DOCKER_SCOUT_HUB_PASSWORD:-}" ]]; then
+            echo '::error::Docker Scout nao autenticado; auditoria nao executada.'
+            exit 1
+          fi
+          for service in backend frontend migrations; do
+            "$RUNNER_TEMP/docker-scout" cves --format sarif --output "$RUNNER_TEMP/scout-input/scout-$service.sarif.json" "oci-dir://$RUNNER_TEMP/scout-input/oci-$service"
+            "$RUNNER_TEMP/docker-scout" sbom --format json --output "$RUNNER_TEMP/scout-input/scout-$service.sbom.json" "oci-dir://$RUNNER_TEMP/scout-input/oci-$service"
+          done
+      - name: Vincular inventario e exigir disposicoes humanas especificas
+        run: python3 scripts/ci/scout-report.py "$RUNNER_TEMP/scout-input" "$RUNNER_TEMP/scout-context.json" "$RUNNER_TEMP/scout-report.json"
+      - name: Guardar apenas relatorio sanitizado
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scout-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scout-report.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Remover material temporario do runner descartavel
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/scout-age-identity"
+          rm -rf "$RUNNER_TEMP/scout-input"
