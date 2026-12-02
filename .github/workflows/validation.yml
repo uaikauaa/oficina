@@ -15,6 +15,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
+      - name: Rejeitar origem fork sem produzir auditoria reutilizavel
+        env:
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]]; then
+            echo '::error::OCI de fork nao pode ser promovido para auditoria privilegiada.'
+            exit 1
+          fi
       - name: Checkout sem credenciais persistentes
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -60,6 +69,53 @@ jobs:
           trivy image --input "$RUNNER_TEMP/oci-frontend" --offline-scan --scanners secret --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-frontend-secrets.json"
           trivy image --input "$RUNNER_TEMP/oci-migrations" --offline-scan --scanners secret --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-migrations-secrets.json"
           trivy fs --offline-scan --scanners secret --skip-dirs .git --skip-dirs frontend/node_modules --skip-dirs frontend/.next --skip-dirs backend/target --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-files.json" .
+      - name: Instalar age 1.3.2 por checksum
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --location --silent --show-error --retry 3 -O https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-linux-amd64.tar.gz
+          echo 'cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10  age-v1.3.2-linux-amd64.tar.gz' | sha256sum --check
+          tar -xzf age-v1.3.2-linux-amd64.tar.gz age/age
+          chmod +x age/age
+          ./age/age --version
+      - name: Cifrar os tres OCI exatos com chave publica
+        env:
+          SCOUT_AGE_RECIPIENT: ${{ vars.SCOUT_AGE_RECIPIENT }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "${SCOUT_AGE_RECIPIENT:-}" =~ ^age1[a-z0-9]{50,}$ ]] || { echo '::error::Recipient age ausente ou invalido'; exit 1; }
+          for service in backend frontend migrations; do
+            "$RUNNER_TEMP/age/age" -r "$SCOUT_AGE_RECIPIENT" -o "$RUNNER_TEMP/$service.oci.tar.age" "$RUNNER_TEMP/release-images/$service-1.oci.tar"
+          done
+          node <<'NODE'
+          const fs = require('fs');
+          const crypto = require('crypto');
+          const path = require('path');
+          const root = process.env.RUNNER_TEMP;
+          const release = JSON.parse(fs.readFileSync(path.join(root, 'release-images/release-manifest.json')));
+          if (release.sourceSha !== process.env.SOURCE_SHA || release.inputs.platform !== 'linux/amd64' || release.reproduced !== true) throw Error('release identity invalid');
+          const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+          const transfer = { repository: process.env.GITHUB_REPOSITORY, sourceSha: release.sourceSha, runId: Number(process.env.GITHUB_RUN_ID), runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT), platform: release.inputs.platform, images: {} };
+          for (const service of ['backend', 'frontend', 'migrations']) {
+            const archive = path.join(root, `release-images/${service}-1.oci.tar`);
+            const cipher = path.join(root, `${service}.oci.tar.age`);
+            if (!/^sha256:[a-f0-9]{64}$/.test(release.images[service].digest)) throw Error(`${service}: invalid manifest digest`);
+            transfer.images[service] = { manifestDigest: release.images[service].digest, tarSha256: sha256(archive), cipherSha256: sha256(cipher) };
+          }
+          fs.writeFileSync(path.join(root, 'transfer-manifest.json'), JSON.stringify(transfer, null, 2) + '\n');
+          NODE
+      - name: Preservar OCI exclusivamente cifrados para scanner confiavel
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scout-oci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            ${{ runner.temp }}/transfer-manifest.json
+            ${{ runner.temp }}/backend.oci.tar.age
+            ${{ runner.temp }}/frontend.oci.tar.age
+            ${{ runner.temp }}/migrations.oci.tar.age
+          if-no-files-found: error
+          retention-days: 7
       - name: Preservar relatórios do SHA
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -84,6 +140,13 @@ jobs:
       - name: Remover chave efemera de build
         if: always()
         run: rm -f "$RUNNER_TEMP/next-actions-build-key"
+      - name: Remover apenas OCI temporarios deste runner
+        if: always()
+        run: |
+          for service in backend frontend migrations; do
+            rm -f "$RUNNER_TEMP/release-images/$service-1.oci.tar" "$RUNNER_TEMP/release-images/$service-2.oci.tar" "$RUNNER_TEMP/$service.oci.tar.age"
+            rm -rf "$RUNNER_TEMP/oci-$service"
+          done
   flyway-real:
     name: Flyway real em PostgreSQL descartavel
     needs: image-audit

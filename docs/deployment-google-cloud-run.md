@@ -4,7 +4,7 @@
 
 **Domínio oficial futuro:** `oficinabrunosoldas.com.br`. O domínio `oficinagestao.com.br` citado em documentos históricos estava incorreto e não pertence ao projeto. A delegação no Registro.br para Cloudflare Free está em transição; nenhum DNS ou serviço cloud foi alterado nesta etapa. Durante a homologação isolada, use a URL nativa HTTPS do Cloud Run e configure CORS para essa origem exata. Não antecipe cookies compartilhados entre subdomínios nem roteie tráfego público para o domínio oficial antes da aprovação de go-live.
 
-**Planejamento administrativo informado pelo proprietário:** o projeto Google Cloud principal é `oficina-gestao-516023`. O projeto `oficinagestao-homologacao` foi excluído; homologação e produção são planejadas no projeto principal com recursos, identidades, permissões e credenciais segregados. Há orçamento configurado de R$ 20 mensais, sem garantia de custo zero. Neon `Oficina`, branch `production`, plano Free é referência administrativa, não destino de testes. Nenhum desses recursos foi acessado ou alterado nesta etapa.
+**Planejamento administrativo informado pelo proprietário:** o projeto Google Cloud principal é `oficina-gestao-516023`. O projeto `oficinagestao-homologacao` foi excluído; homologação e produção são planejadas no projeto principal com recursos, identidades, permissões e credenciais segregados. Há orçamento configurado de R$ 20 mensais, sem garantia de custo zero. O proprietário escolheu o projeto Neon `Oficina`, branch `production`, plano Free, como destino definitivo de produção. Essa branch não é destino de testes. Nenhum desses recursos foi acessado ou alterado nesta etapa.
 
 ## Migrations e conta inicial (candidatos locais)
 
@@ -24,13 +24,17 @@ O startup ainda inclui Flyway e validação Hibernate antes de a aplicação ace
 
 O monorepo produz duas imagens de serviço e uma imagem separada para migrations. O serviço **frontend** (Next.js 16, Node 22, porta 3000) pode ser público em HTTPS. O serviço **backend** (Spring Boot 4, Java 21, porta 8080) deve exigir IAM; conceda `roles/run.invoker` apenas à identidade de execução do frontend. O navegador chama `/api/*` na origem do frontend. O route handler Next obtém um ID token do metadata server com audience da URL do backend e o envia em `X-Serverless-Authorization`. O JWT da aplicação, cookies, CSRF e streaming PDF/CSV passam separadamente. O navegador não recebe o token IAM nem acessa o Neon diretamente.
 
-O backend usa PostgreSQL **Neon de homologação isolado**. A URL JDBC deve usar `sslmode=verify-full` com CA confiável e hostname validado. O 2FA exige SMTP de homologação. Segredos devem existir como referências separadas no Secret Manager: `JWT_SECRET`, `RATE_LIMIT_SECRET`, `SERVICE_PROXY_SECRET`, `DB_PASSWORD` e `MAIL_PASSWORD`.
+Durante a homologação, o backend usa PostgreSQL descartável ou ambiente temporário isolado, sem conexão com a branch Neon `production`. A URL JDBC deve usar `sslmode=verify-full` com CA confiável e hostname validado. O 2FA exige SMTP de homologação. Segredos devem existir como referências separadas no Secret Manager: `JWT_SECRET`, `RATE_LIMIT_SECRET`, `SERVICE_PROXY_SECRET`, `DB_PASSWORD` e `MAIL_PASSWORD`.
+
+## Preparação do destino definitivo Neon
+
+O projeto `Oficina` e a branch `production` são o destino definitivo escolhido pelo proprietário. Essa escolha não autoriza conexão, migration, limpeza ou deploy. Antes de qualquer operação no banco, obter autorização específica para um inventário somente leitura, identificar registros estruturais e registros comprovadamente sintéticos, produzir backup privado consistente e validar a restauração em destino isolado. Ensaiar a compatibilidade das migrations e da aplicação no destino temporário. Planejar a implantação inicial com acesso restrito, preservar migrations, parâmetros, cadastros estruturais, permissões e o administrador autorizado. Qualquer limpeza deve ser transacional, limitada aos registros comprovadamente sintéticos, com prévia autorização específica e recuperação testada. Rotacionar credenciais operacionais quando necessário. Liberar acesso público somente após confirmar a integridade do destino e a limpeza aprovada.
 
 ## Antes de publicar uma revisão de homologação
 
 1. Confirmar os quatro workflows verdes no SHA exato aprovado; conferir V1–V24 preservadas, a baseline neutra B24 para bancos novos e `clean verify`. Seguir a [remediação e publicação por digest](homologacao-gcp-20261104/remediacao.md); não aplicar os seeds históricos V11/V12 em um banco novo de homologação.
 2. Criar projeto, faturamento, orçamento e alertas; limitar instâncias e conexões PostgreSQL de acordo com a capacidade medida. Alertas não interrompem cobrança.
-3. Criar banco Neon e SMTP exclusivos para homologação. Planejar backup, restauração e rollback em ambiente isolado; não conectar à branch de produção.
+3. Usar PostgreSQL descartável ou ambiente temporário isolado e SMTP de homologação. Planejar backup, restauração e rollback nesse ambiente; não conectar à branch de produção.
 4. Definir identidade do frontend com `roles/run.invoker` no backend. Testar negação de invocação anônima e por identidade sem permissão. Não tornar o backend público para contornar um 401.
 5. Distribuir variáveis conforme [.env.homolog.example](../.env.homolog.example). O backend recebe DB, JWT, rate limiter e SMTP; o frontend recebe apenas `INTERNAL_BACKEND_URL`, `SERVICE_PROXY_SECRET` e `TRUSTED_PROXY_HOPS` depois de medir a cadeia real do ingresso.
 6. Validar TLS/hostname Neon, STARTTLS/identidade SMTP, cookies Secure, CORS exato, CSP nonce, proxy, CSRF, 2FA, PWA, PDF/CSV, estoque/OS, rate limiting entre réplicas e observabilidade.
