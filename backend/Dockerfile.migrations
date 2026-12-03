@@ -7,7 +7,7 @@ COPY src/main/resources/db/migration ./src/main/resources/db/migration
 ARG SOURCE_DATE_EPOCH=1793750400
 RUN mvn -B -ntp package dependency:copy-dependencies -DincludeScope=runtime -Dmaven.test.skip=true -Dproject.build.outputTimestamp=${SOURCE_DATE_EPOCH}
 
-FROM eclipse-temurin:21-jre-noble@sha256:54999a956a8bf8be9af0052790a6a832bf91a62fad3199fd194c3cc28057fc62
+FROM eclipse-temurin:21-jre-noble@sha256:4a673699672c04b06a19246c9e8e9ddfc2ef1bfc92a9a0848700703029a4f28b
 ARG SOURCE_REVISION=development
 LABEL org.opencontainers.image.source="https://github.com/uaikauaa/oficina" org.opencontainers.image.revision=${SOURCE_REVISION}
 WORKDIR /app
