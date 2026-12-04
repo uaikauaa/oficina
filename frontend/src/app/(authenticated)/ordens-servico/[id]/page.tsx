@@ -176,12 +176,14 @@ function DetalhesDaOrdem({ osId }: { osId: string }) {
         valorMaoObra: data.valorMaoObra || 0,
         valorDesconto: data.valorDesconto || 0,
       });
+      return true;
     } catch (err: unknown) {
       if (request === osRequest.current) {
         const msg = err instanceof Error ? err.message : 'Falha ao buscar OS.';
         if (inicial) setErrorMessage(msg);
         else showToast('error', msg);
       }
+      return false;
     } finally {
       if (request === osRequest.current) setIsLoading(false);
     }
@@ -194,8 +196,10 @@ function DetalhesDaOrdem({ osId }: { osId: string }) {
     try {
       const data = await apiFetchJson<OrdemServicoItem[]>(`/api/ordens-servico/${osId}/itens`);
       if (request === itensRequest.current) setItens(data || []);
+      return true;
     } catch {
       if (request === itensRequest.current) showToast('error', 'Não foi possível atualizar as peças.');
+      return false;
     } finally {
       if (request === itensRequest.current) setIsLoadingItens(false);
     }
@@ -414,9 +418,13 @@ function DetalhesDaOrdem({ osId }: { osId: string }) {
         }),
       });
 
-      await Promise.all([fetchItens(), fetchOs()]);
+      const atualizacoes = await Promise.all([fetchItens(), fetchOs()]);
       setIsItemModalOpen(false);
-      showToast('success', 'Peça adicionada e estoque deduzido com sucesso!');
+      if (atualizacoes.every(Boolean)) {
+        showToast('success', 'Peça adicionada e estoque deduzido com sucesso!');
+      } else {
+        showToast('error', 'Peça adicionada e estoque atualizado. Falha ao atualizar a tela. Recarregue a página para consultar os dados. Não repita a adição.');
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Erro ao adicionar peça à OS.';
       setItemModalError(msg);
@@ -456,8 +464,12 @@ function DetalhesDaOrdem({ osId }: { osId: string }) {
       await apiFetchJson(`/api/ordens-servico/${osId}/itens/${itemParaRemover.id}${query}`, {
         method: 'DELETE',
       });
-      showToast('success', `'${itemParaRemover.produtoNome}' removido e saldo estornado ao estoque.`);
-      await Promise.all([fetchItens(), fetchOs()]);
+      const atualizacoes = await Promise.all([fetchItens(), fetchOs()]);
+      if (atualizacoes.every(Boolean)) {
+        showToast('success', 'Peça removida e saldo estornado ao estoque.');
+      } else {
+        showToast('error', 'Peça removida e estoque estornado. Falha ao atualizar a tela. Recarregue a página para consultar os dados. Não repita a remoção.');
+      }
       if (descontoConfirmado) setLaudoForm(prev => ({ ...prev, valorDesconto: Number(descontoConfirmado) }));
       setItemParaRemover(null);
     } catch (err: unknown) {
