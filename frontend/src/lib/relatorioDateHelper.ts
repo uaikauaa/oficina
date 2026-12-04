@@ -38,22 +38,39 @@ export function obterHojeLocal(): string {
   return formatarDataLocalYmd(new Date());
 }
 
-/**
- * Converte uma data YYYY-MM-DD em string ISO-8601 de início do dia com o offset oficial de São Paulo.
- * Exemplo: '2026-09-17' -> '2026-09-17T00:00:00-03:00'
- */
-export function formatarDataInicioParaApi(dataYmd: string): string {
-  if (!dataYmd || !dataYmd.trim()) return '';
-  return `${dataYmd.trim()}T00:00:00${OFFSET_PADRAO_SP}`;
+// Os endpoints aceitam limites inclusivos e o PostgreSQL armazena microssegundos.
+const offsetOficina = new Intl.DateTimeFormat('en', {
+  timeZone: FUSO_HORARIO_OFICIAL, timeZoneName: 'longOffset',
+});
+
+function inicioCivil(data: string, dias: number): number {
+  const meiaNoiteUtc = Date.parse(data + 'T00:00:00Z') + dias * 86400000;
+  const diaAlvo = new Date(meiaNoiteUtc).toISOString().slice(0, 10);
+  // O offset pode mudar na virada. Use a primeira meia-noite candidata
+  // que já pertence ao dia desejado, inclusive se o relógio pulou para 01h.
+  const candidatos = [-12, 12].map(hora => {
+    const referencia = new Date(meiaNoiteUtc + hora * 3600000);
+    const offset = offsetOficina.formatToParts(referencia).find(p => p.type === 'timeZoneName')!.value.slice(3);
+    return Date.parse(diaAlvo + 'T00:00:00' + offset);
+  });
+  return Math.min(...candidatos.filter(instante => formatarDataLocalYmd(new Date(instante)) === diaAlvo));
 }
 
-/**
- * Converte uma data YYYY-MM-DD em string ISO-8601 de fim do dia com o offset oficial de São Paulo.
- * Exemplo: '2026-09-17' -> '2026-09-17T23:59:59-03:00'
- */
+function limiteCivil(data: string, fim: boolean): string {
+  if (!data?.trim()) return '';
+  const instante = inicioCivil(data.trim(), fim ? 1 : 0) - (fim ? 1 : 0);
+  const local = new Date(instante);
+  const offset = offsetOficina.formatToParts(local).find(p => p.type === 'timeZoneName')!.value.slice(3);
+  const hora = local.toLocaleTimeString('en-GB', { timeZone: FUSO_HORARIO_OFICIAL, hourCycle: 'h23' });
+  return formatarDataLocalYmd(local) + 'T' + hora + (fim ? '.999999' : '') + offset;
+}
+
+export function formatarDataInicioParaApi(dataYmd: string): string {
+  return limiteCivil(dataYmd, false);
+}
+
 export function formatarDataFimParaApi(dataYmd: string): string {
-  if (!dataYmd || !dataYmd.trim()) return '';
-  return `${dataYmd.trim()}T23:59:59${OFFSET_PADRAO_SP}`;
+  return limiteCivil(dataYmd, true);
 }
 
 /**

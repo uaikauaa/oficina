@@ -313,20 +313,56 @@ test('OS: peça e valores pela UI, total e filtros do relatório persistidos @re
   const order = await orderResponse.json() as { id: number; dataEntrada: string };
 
   await page.goto(`/ordens-servico/${order.id}`);
+  await page.locator('#tab-btn-laudo').click();
+  const maoObra = page.getByLabel('Mão de Obra Técnica (R$):');
+  await maoObra.fill('125.35');
   await page.locator('#tab-btn-pecas').click();
   await page.getByRole('button', { name: 'Adicionar Peça', exact: true }).first().click();
   const itemDialog = page.getByTestId('adicionar-peca-modal');
   await itemDialog.getByLabel('Pesquisar Peça no Estoque (código, nome ou descrição) *').fill(productName);
   await itemDialog.getByRole('button', { name: new RegExp(productName) }).click();
   await itemDialog.getByLabel('Quantidade *').fill('2');
+  const recurso = `/api/ordens-servico/${order.id}`;
+  let liberar!: () => void;
+  const liberado = new Promise<void>(resolve => { liberar = resolve; });
+  let recebeu!: () => void;
+  const recebeuResposta = new Promise<void>(resolve => { recebeu = resolve; });
+  await page.route('**' + recurso, async route => {
+    if (route.request().method() === 'GET') {
+      const response = await route.fetch();
+      recebeu();
+      await liberado;
+      await route.fulfill({ response });
+    } else {
+      // Uma leitura autenticada entre a obtenção do CSRF e o PUT é legítima.
+      const leitura = await context.request.get(recurso);
+      expect(leitura.status()).toBe(200);
+      expect(leitura.headersArray().some(h => h.name.toLowerCase() === 'set-cookie' &&
+        h.value.startsWith('XSRF-TOKEN=;'))).toBe(false);
+      await route.continue();
+    }
+  });
   await itemDialog.getByRole('button', { name: 'Adicionar Peça', exact: true }).click();
+  try {
+    await recebeuResposta;
+    await expect(itemDialog).toBeVisible();
+  } finally {
+    liberar();
+  }
   await expect(itemDialog).toHaveCount(0);
   expect(Number((await (await context.request.get(`/api/produtos/${product.id}`)).json()).estoqueAtual)).toBe(3);
 
   await page.locator('#tab-btn-laudo').click();
-  await page.getByLabel('Mão de Obra Técnica (R$):').fill('125.35');
+  await expect(maoObra).toHaveValue('125.35');
   await page.getByLabel('Desconto (R$):').fill('5.10');
-  await page.getByRole('button', { name: 'Salvar Laudo' }).click();
+  const [salvo] = await Promise.all([
+    page.waitForResponse(r => new URL(r.url()).pathname === `/api/ordens-servico/${order.id}` &&
+      r.request().method() === 'PUT'),
+    page.getByRole('button', { name: 'Salvar Laudo' }).click(),
+  ]);
+  expect(salvo.status()).toBe(200);
+  expect((await salvo.json()).valorTotal).toBe(183.15);
+  await expect(page.getByText('Laudo técnico e valores atualizados com sucesso!')).toBeVisible();
   await expect.poll(async () => Number((await (await context.request.get(`/api/ordens-servico/${order.id}`)).json()).valorTotal)).toBe(183.15);
   const update = async (status: string, testesRealizados?: string) => context.request.patch(`/api/ordens-servico/${order.id}/status`, {
     headers: await csrf(context), data: { status, testesRealizados },
@@ -358,6 +394,20 @@ test('OS: peça e valores pela UI, total e filtros do relatório persistidos @re
   expect(Number(completed.resumo.valorTotalConcluidas)).toBeGreaterThanOrEqual(183.15);
   const open = await report('status=ABERTA');
   expect(open.itens.content.some(row => row.id === order.id)).toBe(false);
+  const originalDate = syntheticSql(`SELECT data_abertura::text FROM ordens_servico WHERE id=${order.id}`).trim();
+  try {
+    for (const [instante, incluido] of [
+      ['2026-09-17 00:00:00-03', true],
+      ['2026-09-17 23:59:59.999999-03', true],
+      ['2026-09-18 00:00:00-03', false],
+    ] as const) {
+      syntheticSql(`UPDATE ordens_servico SET data_abertura='${instante}' WHERE id=${order.id}`);
+      const limite = await report('dataInicio=2026-09-17T00%3A00%3A00-03%3A00&dataFim=2026-09-17T23%3A59%3A59.999999-03%3A00');
+      expect(limite.itens.content.some(row => row.id === order.id)).toBe(incluido);
+    }
+  } finally {
+    syntheticSql(`UPDATE ordens_servico SET data_abertura='${originalDate}' WHERE id=${order.id}`);
+  }
   const exactTime = encodeURIComponent(order.dataEntrada);
   const boundary = await report(`dataInicio=${exactTime}&dataFim=${exactTime}`);
   expect(boundary.itens.content.some(row => row.id === order.id)).toBe(true);
@@ -630,4 +680,83 @@ test('OS: preço do servidor e estorno pela UI mantêm saldos íntegros @real-p1
   expect(Number((await (await context.request.get(`/api/produtos/${productId}`)).json()).estoqueAtual)).toBe(4);
   expect((await (await context.request.get(`/api/ordens-servico/${orderId}/itens`)).json()) as unknown[]).toHaveLength(0);
   expect(Number((await (await context.request.get(`/api/ordens-servico/${orderId}`)).json()).valorPecas)).toBe(0);
+});
+
+test('OS: precisão de estoque e confirmação do desconto em remoção e cancelamento @real-p1', async ({ page, context, request }) => {
+  test.setTimeout(90000);
+  await finishLogin(page, await startLogin(page, request));
+  const client = await context.request.post('/api/clientes', { headers: await csrf(context),
+    data: { tipoPessoa: 'FISICA', nomeRazaoSocial: `Cliente estorno CI ${Date.now()}` } });
+  expect(client.status(), await client.text()).toBe(201);
+  const clientId = (await client.json() as { id: number }).id;
+  const machine = await context.request.post('/api/maquinas', { headers: await csrf(context),
+    data: { clienteId: clientId, tipoEquipamento: 'MAQUINA_SOLDA', marca: 'ESAB CI', modelo: 'Estorno',
+      numeroSerie: `CI-EST-${Date.now()}` } });
+  expect(machine.status(), await machine.text()).toBe(201);
+  const productName = `Peça estorno CI ${Date.now()}`;
+  const product = await context.request.post('/api/produtos', { headers: await csrf(context),
+    data: { nome: productName, tipo: 'PECA', precoCusto: 10, precoVenda: 100,
+      estoqueInicial: 1, estoqueMinimo: 1 } });
+  expect(product.status(), await product.text()).toBe(201);
+  const productId = (await product.json() as { id: number }).id;
+  const order = await context.request.post('/api/ordens-servico', { headers: await csrf(context),
+    data: { clienteId: clientId, maquinaId: (await machine.json()).id, problemaRelatado: 'Estorno sintético' } });
+  expect(order.status(), await order.text()).toBe(201);
+  const orderId = (await order.json() as { id: number }).id;
+  const url = `/api/ordens-servico/${orderId}`;
+  const get = async (path: string) => {
+    const response = await context.request.get(path);
+    expect(response.status()).toBe(200);
+    return response.json();
+  };
+  const headers = await csrf(context);
+  const add = (quantidade: string) => context.request.post(url + '/itens', {
+    headers, data: { produtoId: productId, quantidade },
+  });
+  const saldo = async () => (await get('/api/produtos/' + productId)).estoqueAtual;
+  const historico = async () => (await get('/api/estoque/movimentacoes?produtoId=' + productId)).content;
+  const antes = await historico();
+  for (const invalida of ['0.0015', '0', '-1', '1000000000']) {
+    expect((await add(invalida)).status()).toBe(400);
+  }
+  expect(await saldo()).toBe(1);
+  expect(await historico()).toEqual(antes);
+  expect(await get(url + '/itens')).toEqual([]);
+  const fracao = await add('0.1250');
+  expect(fracao.status()).toBe(201);
+  const item = await fracao.json();
+  expect(item).toMatchObject({ quantidade: 0.125, valorTotal: 12.50 });
+  expect(await saldo()).toBe(0.875);
+  expect(await historico()).toEqual(expect.arrayContaining([expect.objectContaining({
+    tipoMovimentacao: 'SAIDA', quantidade: 0.125, quantidadeAnterior: 1, quantidadePosterior: 0.875,
+  })]));
+  expect((await context.request.delete(url + '/itens/' + item.id, { headers })).status()).toBe(204);
+  expect(await saldo()).toBe(1);
+  for (const cancelar of [false, true]) {
+    const lancamento = await add('1');
+    expect(lancamento.status()).toBe(201);
+    const alvo = url + '/itens/' + (await lancamento.json()).id;
+    expect((await context.request.put(url, { headers, data: { valorMaoObra: 20, valorDesconto: 90 } })).status()).toBe(200);
+    const ajustar = (valorDesconto?: number) => cancelar
+      ? context.request.patch(url + '/status', { headers, data: { status: 'CANCELADA', valorDesconto } })
+      : context.request.delete(alvo + (valorDesconto === undefined ? '' : '?valorDesconto=' + valorDesconto), { headers });
+    const movimentos = await historico();
+    for (const desconto of [undefined, 21]) {
+      expect((await ajustar(desconto)).status()).toBe(400);
+      expect(await get(url)).toMatchObject({ status: 'ABERTA', valorPecas: 100, valorDesconto: 90, valorTotal: 30 });
+      expect(await saldo()).toBe(0);
+      expect(await get(url + '/itens')).toHaveLength(1);
+      expect(await historico()).toEqual(movimentos);
+    }
+    const resultados = await Promise.all([ajustar(10), ajustar(10)]);
+    expect(resultados.map(r => r.status()).sort()).toEqual(cancelar ? [200, 400] : [204, 404]);
+    expect(await get(url)).toMatchObject({ status: cancelar ? 'CANCELADA' : 'ABERTA', valorPecas: 0, valorDesconto: 10, valorTotal: 10 });
+    expect(await saldo()).toBe(1);
+    expect(await historico()).toHaveLength(movimentos.length + 1);
+    for (const doc of ['pdf', 'recibo']) {
+      const texto = await extractedPdfText(context, url + '/' + doc, doc + '-' + cancelar + '.pdf');
+      expect(texto).toContain('10,00');
+      expect(texto).not.toContain(productName);
+    }
+  }
 });

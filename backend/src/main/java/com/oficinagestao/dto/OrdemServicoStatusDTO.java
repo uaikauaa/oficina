@@ -2,6 +2,8 @@ package com.oficinagestao.dto;
 
 import com.oficinagestao.entity.StatusOrdemServico;
 
+import java.math.BigDecimal;
+
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
 
@@ -16,6 +18,11 @@ public record OrdemServicoStatusDTO(
         String testesRealizados,
 
         @Schema(description = "Observações adicionais sobre a transição de status (ex: motivo do cancelamento ou liberação)")
-        String observacoes
+        String observacoes,
+        @Schema(description = "Desconto confirmado pelo operador para o subtotal após cancelamento")
+        BigDecimal valorDesconto
 ) {
+    public OrdemServicoStatusDTO(StatusOrdemServico status, String testesRealizados, String observacoes) {
+        this(status, testesRealizados, observacoes, null);
+    }
 }

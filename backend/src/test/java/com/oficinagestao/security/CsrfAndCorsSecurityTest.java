@@ -219,7 +219,7 @@ class CsrfAndCorsSecurityTest {
     }
 
     @Test
-    @DisplayName("Cookies: Logout deve limpar ambos os cookies preservando HttpOnly, SameSite e Paths corretos")
+    @DisplayName("Cookies: Logout deve limpar cookies de autenticação e CSRF preservando HttpOnly, SameSite e Paths corretos")
     void shouldClearCookiesOnLogoutWithPreservedSecurityAttributes() throws Exception {
         MvcResult result = mockMvc.perform(withCsrf(mockMvc, post("/api/auth/logout")))
                 .andExpect(status().isOk())
@@ -227,7 +227,12 @@ class CsrfAndCorsSecurityTest {
                 .andReturn();
 
         List<String> setCookies = result.getResponse().getHeaders(HttpHeaders.SET_COOKIE);
-        assertEquals(2, setCookies.size());
+        assertEquals(3, setCookies.size());
+        String clearCsrf = setCookies.stream().filter(c -> c.startsWith("XSRF-TOKEN=")).findFirst().orElseThrow();
+        assertTrue(clearCsrf.contains("Max-Age=0"));
+        assertTrue(clearCsrf.contains("HttpOnly"));
+        assertTrue(clearCsrf.contains("SameSite=Strict"));
+        assertTrue(clearCsrf.contains("Path=/"));
 
         String clearAccess = setCookies.stream().filter(c -> c.startsWith("access_token=")).findFirst().orElse("");
         assertTrue(clearAccess.contains("Max-Age=0") || clearAccess.contains("Expires="));

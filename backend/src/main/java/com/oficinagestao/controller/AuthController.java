@@ -80,6 +80,7 @@ public class AuthController {
         return ResponseEntity.ok()
                 .header(HttpHeaders.SET_COOKIE, accessCookie.toString())
                 .header(HttpHeaders.SET_COOKIE, refreshCookie.toString())
+                .header(HttpHeaders.SET_COOKIE, clearCsrfCookie().toString())
                 .body(new LoginResponse(result.user()));
     }
 
@@ -116,6 +117,7 @@ public class AuthController {
         return ResponseEntity.ok()
                 .header(HttpHeaders.SET_COOKIE, accessCookie.toString())
                 .header(HttpHeaders.SET_COOKIE, refreshCookie.toString())
+                .header(HttpHeaders.SET_COOKIE, clearCsrfCookie().toString())
                 .body(new LoginResponse(result.user()));
     }
 
@@ -167,6 +169,7 @@ public class AuthController {
         return ResponseEntity.ok()
                 .header(HttpHeaders.SET_COOKIE, clearAccessCookie.toString())
                 .header(HttpHeaders.SET_COOKIE, clearRefreshCookie.toString())
+                .header(HttpHeaders.SET_COOKIE, clearCsrfCookie().toString())
                 .build();
     }
 
@@ -191,6 +194,11 @@ public class AuthController {
         }
         authService.alterarSenha(authentication.getName(), request, httpRequest);
         return ResponseEntity.ok(new MensagemResponse("Senha alterada com sucesso."));
+    }
+
+    private ResponseCookie clearCsrfCookie() {
+        return ResponseCookie.from("XSRF-TOKEN", "").path("/").httpOnly(true).secure(cookieSecure)
+                .sameSite("Strict").maxAge(0).build();
     }
 
     private ResponseCookie buildAccessCookie(String token, long accessExpiresIn, boolean rememberMe) {

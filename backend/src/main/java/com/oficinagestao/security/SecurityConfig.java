@@ -19,6 +19,7 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.config.ObjectPostProcessor;
 import org.springframework.security.web.header.HeaderWriterFilter;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.authentication.session.NullAuthenticatedSessionStrategy;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.csrf.InvalidCsrfTokenException;
 import org.springframework.security.web.csrf.MissingCsrfTokenException;
@@ -76,6 +77,9 @@ public class SecurityConfig {
                 }))
                 .csrf(csrf -> csrf
                         .csrfTokenRepository(csrfTokenRepository())
+                        // Validar o JWT em uma leitura não inicia uma nova sessão.
+                        // AuthController expira o CSRF ao emitir, renovar ou encerrar a sessão.
+                        .sessionAuthenticationStrategy(new NullAuthenticatedSessionStrategy())
                         .csrfTokenRequestHandler(new HeaderOnlyCsrfTokenRequestHandler())
                         .requireCsrfProtectionMatcher(new CookieAuthenticationCsrfMatcher()))
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))

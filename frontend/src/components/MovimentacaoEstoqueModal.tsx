@@ -274,8 +274,9 @@ export default function MovimentacaoEstoqueModal({
               <label htmlFor="field-src-components-MovimentacaoEstoqueModal-tsx-1" className={LABEL_CLASS}>Quantidade ({produto.unidadeMedida}) *</label>
               <input id="field-src-components-MovimentacaoEstoqueModal-tsx-1"
                 type="number"
-                step="1"
-                min="1"
+                step="0.001"
+                min="0.001"
+                max="999999999.999"
                 value={formData.quantidade}
                 onChange={(e) =>
                   setFormData((prev) => ({

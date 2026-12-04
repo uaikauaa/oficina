@@ -265,6 +265,7 @@ export interface OrdemServicoUpdateData {
 }
 
 export interface OrdemServicoStatusData {
+  valorDesconto?: number;
   status: StatusOrdemServico;
   testesRealizados?: string;
   observacoes?: string;

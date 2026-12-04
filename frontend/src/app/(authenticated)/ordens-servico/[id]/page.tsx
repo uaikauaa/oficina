@@ -69,8 +69,11 @@ interface ToastState {
 }
 
 export default function OrdemServicoDetalhesPage({ params }: PageProps) {
-  const resolvedParams = use(params);
-  const osId = resolvedParams.id;
+  const { id } = use(params);
+  return <DetalhesDaOrdem key={id} osId={id} />;
+}
+
+function DetalhesDaOrdem({ osId }: { osId: string }) {
 
   // Estados principais da OS
   const [os, setOs] = useState<OrdemServico | null>(null);
@@ -114,6 +117,8 @@ export default function OrdemServicoDetalhesPage({ params }: PageProps) {
   // Modal de Confirmação Visual para Remoção de Peça (sem window.confirm)
   const [itemParaRemover, setItemParaRemover] = useState<OrdemServicoItem | null>(null);
   const [isDeletingItem, setIsDeletingItem] = useState(false);
+  const [descontoConfirmado, setDescontoConfirmado] = useState('');
+
 
   // Histórico da Máquina (Lazy Loading via GET /api/maquinas/{id}/historico)
   const [historicoOs, setHistoricoOs] = useState<OrdemServico[]>([]);
@@ -145,8 +150,11 @@ export default function OrdemServicoDetalhesPage({ params }: PageProps) {
 
 
   // Carrega Dados da OS
-  const fetchOs = useCallback(async () => {
-    setIsLoading(true);
+  const osRequest = useRef(0);
+  const itensRequest = useRef(0);
+  const fetchOs = useCallback(async (inicial = false) => {
+    const request = ++osRequest.current;
+    if (inicial) setIsLoading(true);
     setErrorMessage(null);
     try {
       const res = await apiFetch(`/api/ordens-servico/${osId}`);
@@ -157,10 +165,11 @@ export default function OrdemServicoDetalhesPage({ params }: PageProps) {
         throw new Error('Erro ao carregar dados da Ordem de Serviço.');
       }
       const data: OrdemServico = await res.json();
+      if (request !== osRequest.current) return;
       setOs(data);
 
-      // Sincroniza formulário de laudo da bancada
-      setLaudoForm({
+      // Recargas do estoque não descartam um laudo em edição.
+      if (inicial) setLaudoForm({
         diagnostico: data.diagnostico || '',
         solucaoAplicada: data.solucaoAplicada || '',
         testesRealizados: data.testesRealizados || '',
@@ -168,31 +177,39 @@ export default function OrdemServicoDetalhesPage({ params }: PageProps) {
         valorDesconto: data.valorDesconto || 0,
       });
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'Falha ao buscar OS.');
+      if (request === osRequest.current) {
+        const msg = err instanceof Error ? err.message : 'Falha ao buscar OS.';
+        if (inicial) setErrorMessage(msg);
+        else showToast('error', msg);
+      }
     } finally {
-      setIsLoading(false);
+      if (request === osRequest.current) setIsLoading(false);
     }
-  }, [osId]);
+  }, [osId, showToast]);
 
   // Carrega Itens da OS
   const fetchItens = useCallback(async () => {
+    const request = ++itensRequest.current;
     setIsLoadingItens(true);
     try {
       const data = await apiFetchJson<OrdemServicoItem[]>(`/api/ordens-servico/${osId}/itens`);
-      setItens(data || []);
+      if (request === itensRequest.current) setItens(data || []);
     } catch {
-      // Ignora erro
+      if (request === itensRequest.current) showToast('error', 'Não foi possível atualizar as peças.');
     } finally {
-      setIsLoadingItens(false);
+      if (request === itensRequest.current) setIsLoadingItens(false);
     }
-  }, [osId]);
+  }, [osId, showToast]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      fetchOs();
+      fetchOs(true);
       fetchItens();
     }, 0);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+
+    };
   }, [fetchOs, fetchItens]);
 
   useEffect(() => {
@@ -270,14 +287,10 @@ export default function OrdemServicoDetalhesPage({ params }: PageProps) {
     setIsSavingLaudo(true);
     try {
       const payload: OrdemServicoUpdateData = {
-        problemaRelatado: os.problemaRelatado,
         diagnostico: laudoForm.diagnostico.trim(),
         solucaoAplicada: laudoForm.solucaoAplicada.trim(),
         testesRealizados: laudoForm.testesRealizados.trim(),
-        observacoes: os.observacoes?.trim() || undefined,
-        horimetroAtual: os.horimetroAtual != null ? String(os.horimetroAtual) : undefined,
         valorMaoObra: Number(laudoForm.valorMaoObra) || 0,
-        valorPecas: os.valorPecas || 0,
         valorDesconto: Number(laudoForm.valorDesconto) || 0,
       };
 
@@ -293,6 +306,7 @@ export default function OrdemServicoDetalhesPage({ params }: PageProps) {
       }
 
       const atualizada: OrdemServico = await res.json();
+      osRequest.current++;
       setOs(atualizada);
       showToast('success', 'Laudo técnico e valores atualizados com sucesso!');
     } catch (err: unknown) {
@@ -400,9 +414,9 @@ export default function OrdemServicoDetalhesPage({ params }: PageProps) {
         }),
       });
 
+      await Promise.all([fetchItens(), fetchOs()]);
       setIsItemModalOpen(false);
       showToast('success', 'Peça adicionada e estoque deduzido com sucesso!');
-      await Promise.all([fetchItens(), fetchOs()]);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Erro ao adicionar peça à OS.';
       setItemModalError(msg);
@@ -411,18 +425,41 @@ export default function OrdemServicoDetalhesPage({ params }: PageProps) {
     }
   };
 
+  const validarDescontoConfirmado = (subtotal: number) => {
+    const maximo = Math.round(subtotal * 100);
+    const valor = descontoConfirmado === '' ? (os?.valorDesconto || 0) : Number(descontoConfirmado);
+    if (!Number.isFinite(valor) || valor < 0 || Math.round(valor * 100) > maximo ||
+        (descontoConfirmado !== '' && !/^\d+(?:\.\d{1,2})?$/.test(descontoConfirmado))) {
+      showToast('error', 'Confirme um desconto entre zero e R$ ' + (maximo / 100).toFixed(2) + '.');
+      return false;
+    }
+    return true;
+  };
+
+  const campoDesconto = (subtotal: number) => (
+    <label className="block mt-3">Novo desconto da OS (opcional, máximo R$ {subtotal.toFixed(2)})
+      <input type="number" min="0" step="0.01" max={subtotal.toFixed(2)} value={descontoConfirmado}
+        placeholder={String(os?.valorDesconto || 0)} className="ui-field w-full"
+        onChange={e => setDescontoConfirmado(e.target.value)} />
+    </label>
+  );
+
   // Remoção de Peça com Modal Visual (sem window.confirm)
   const handleConfirmarRemocaoItem = async () => {
     if (!itemParaRemover) return;
 
+    const limite = (os?.valorMaoObra || 0) + (os?.valorPecas || 0) - itemParaRemover.valorTotal;
+    if (!validarDescontoConfirmado(limite)) return;
     setIsDeletingItem(true);
     try {
-      await apiFetchJson(`/api/ordens-servico/${osId}/itens/${itemParaRemover.id}`, {
+      const query = descontoConfirmado ? '?valorDesconto=' + encodeURIComponent(descontoConfirmado) : '';
+      await apiFetchJson(`/api/ordens-servico/${osId}/itens/${itemParaRemover.id}${query}`, {
         method: 'DELETE',
       });
       showToast('success', `'${itemParaRemover.produtoNome}' removido e saldo estornado ao estoque.`);
-      setItemParaRemover(null);
       await Promise.all([fetchItens(), fetchOs()]);
+      if (descontoConfirmado) setLaudoForm(prev => ({ ...prev, valorDesconto: Number(descontoConfirmado) }));
+      setItemParaRemover(null);
     } catch (err: unknown) {
       showToast('error', err instanceof Error ? err.message : 'Erro ao remover peça da OS.');
     } finally {
@@ -445,6 +482,7 @@ export default function OrdemServicoDetalhesPage({ params }: PageProps) {
 
     setTargetStatus(novoStatus);
     setStatusTestes(testesAtuais);
+    setDescontoConfirmado('');
     setStatusObs('');
     setIsStatusModalOpen(true);
   };
@@ -462,10 +500,12 @@ export default function OrdemServicoDetalhesPage({ params }: PageProps) {
       return;
     }
 
+    if (targetStatus === 'CANCELADA' && !validarDescontoConfirmado(os.valorMaoObra || 0)) return;
     setIsSubmittingStatus(true);
     try {
       const payload: OrdemServicoStatusData = {
         status: targetStatus,
+        valorDesconto: targetStatus === 'CANCELADA' && descontoConfirmado ? Number(descontoConfirmado) : undefined,
         testesRealizados: statusTestes.trim() || undefined,
         observacoes: statusObs.trim() || undefined,
       };
@@ -482,7 +522,9 @@ export default function OrdemServicoDetalhesPage({ params }: PageProps) {
       }
 
       const atualizada: OrdemServico = await res.json();
+      osRequest.current++;
       setOs(atualizada);
+      if (targetStatus === 'CANCELADA') setLaudoForm(prev => ({ ...prev, valorDesconto: atualizada.valorDesconto }));
       setIsStatusModalOpen(false);
       showToast('success', `Status alterado com sucesso para ${atualizada.statusDescricao}!`);
     } catch (err: unknown) {
@@ -1375,7 +1417,7 @@ export default function OrdemServicoDetalhesPage({ params }: PageProps) {
                                 <td className="py-2.5 px-3 text-right">
                                   <button
                                     type="button"
-                                    onClick={() => setItemParaRemover(item)}
+                                    onClick={() => { setDescontoConfirmado(''); setItemParaRemover(item); }}
                                     className="ui-icon-btn p-1 text-subtle hover:text-danger rounded hover:bg-danger/10 transition-colors cursor-pointer"
                                     title={`Remover ${item.produtoNome} da OS`}
                                     aria-label={`Remover ${item.produtoNome} da OS`}
@@ -1736,9 +1778,9 @@ export default function OrdemServicoDetalhesPage({ params }: PageProps) {
                   </label>
                   <input id="field-src-app-authenticated-ordens-servico-id-page-tsx-7"
                     type="number"
-                    step="1"
-                    min="1"
-                    max={pecaSelecionada ? pecaSelecionada.estoqueAtual : undefined}
+                    step="0.001"
+                    min="0.001"
+                    max={pecaSelecionada?.estoqueAtual ?? 999999999.999}
                     value={itemForm.quantidade}
                     onChange={(e) =>
                       setItemForm({ ...itemForm, quantidade: Number(e.target.value) || 0 })
@@ -1845,7 +1887,9 @@ export default function OrdemServicoDetalhesPage({ params }: PageProps) {
         isLoading={isDeletingItem}
         onConfirm={handleConfirmarRemocaoItem}
         onCancel={() => setItemParaRemover(null)}
-      />
+      >
+        {itemParaRemover && campoDesconto((os.valorMaoObra || 0) + (os.valorPecas || 0) - itemParaRemover.valorTotal)}
+      </ConfirmModal>
 
       {/* ========================================================================= */}
       {/* MODAL DE TRANSIÇÃO DE STATUS */}
@@ -1870,6 +1914,7 @@ export default function OrdemServicoDetalhesPage({ params }: PageProps) {
             </div>
 
             <form onSubmit={handleConfirmStatusChange} className="p-5 space-y-4">
+              {targetStatus === 'CANCELADA' && campoDesconto(os.valorMaoObra || 0)}
               {targetStatus === 'PRONTA' && (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">

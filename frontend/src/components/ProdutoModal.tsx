@@ -558,8 +558,9 @@ export default function ProdutoModal({
                 <div className="relative">
                   <input id="field-src-components-ProdutoModal-tsx-10"
                     type="number"
-                    step="1"
+                    step="0.001"
                     min="0"
+                    max="999999999.999"
                     name="estoqueInicial"
                     value={formData.estoqueInicial ?? 0}
                     onChange={handleChange}
@@ -575,8 +576,9 @@ export default function ProdutoModal({
               <div className="relative">
                 <input id="field-src-components-ProdutoModal-tsx-11"
                   type="number"
-                  step="1"
+                  step="0.001"
                   min="0"
+                    max="999999999.999"
                   name="estoqueMinimo"
                   value={formData.estoqueMinimo ?? 1}
                   onChange={handleChange}

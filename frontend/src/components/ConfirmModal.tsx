@@ -8,6 +8,7 @@ interface ConfirmModalProps {
   isOpen: boolean;
   title: string;
   message: string;
+  children?: React.ReactNode;
   confirmText?: string;
   cancelText?: string;
   isDestructive?: boolean;
@@ -20,6 +21,7 @@ export default function ConfirmModal({
   isOpen,
   title,
   message,
+  children,
   confirmText = 'Confirmar',
   cancelText = 'Cancelar',
   isDestructive = true,
@@ -80,6 +82,7 @@ export default function ConfirmModal({
             </button>
           </div>
 
+          {children}
           <div className="mt-6 flex items-center justify-end gap-2.5">
             <button
               type="button"
