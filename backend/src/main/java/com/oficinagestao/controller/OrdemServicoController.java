@@ -316,11 +316,12 @@ public class OrdemServicoController {
     public ResponseEntity<Void> removerItem(
             @PathVariable Long id,
             @PathVariable Long itemId,
+            @RequestParam(required = false) java.math.BigDecimal valorDesconto,
             Authentication authentication,
             HttpServletRequest request
     ) {
         Long usuarioId = SecurityUtils.extractUserId(authentication);
-        ordemServicoItemService.removerItem(id, itemId, usuarioId, request);
+        ordemServicoItemService.removerItem(id, itemId, usuarioId, request, valorDesconto);
         return ResponseEntity.noContent().build();
     }
 }

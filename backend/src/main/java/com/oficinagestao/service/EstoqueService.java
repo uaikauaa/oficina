@@ -74,6 +74,8 @@ public class EstoqueService {
         }
 
         BigDecimal quantidade = dto.quantidade();
+        PrecisaoComercial.quantidade(quantidade);
+        PrecisaoComercial.monetario(dto.valorUnitario());
         if (quantidade == null || quantidade.compareTo(BigDecimal.ZERO) <= 0) {
             throw new BusinessException("A quantidade movimentada deve ser estritamente maior que zero.");
         }
@@ -93,6 +95,7 @@ public class EstoqueService {
             default -> throw new BusinessException("Tipo de movimentação manual inválido: " + dto.tipoMovimentacao());
         }
 
+        PrecisaoComercial.quantidade(saldoPosterior);
         produto.setEstoqueAtual(saldoPosterior);
         produtoRepository.save(produto);
         notificacaoService.verificarEstoqueProduto(produto);

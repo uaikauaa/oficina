@@ -687,8 +687,8 @@ class OrdemServicoServiceTest {
         usuario.setNome("Técnico Responsável");
 
         when(ordemServicoRepository.findByIdWithLock(50L)).thenReturn(Optional.of(os));
-        when(ordemServicoItemRepository.somarQuantidadePecasPorProduto(50L))
-                .thenReturn(List.<Object[]>of(new Object[]{101L, BigDecimal.valueOf(2.00)}));
+        when(ordemServicoItemRepository.somarQuantidadePecasPorProdutoEPreco(50L))
+                .thenReturn(List.<Object[]>of(new Object[]{101L, BigDecimal.valueOf(2.00), BigDecimal.valueOf(50)}));
         when(produtoRepository.findByIdWithLock(101L)).thenReturn(Optional.of(produto));
         when(usuarioRepository.findById(1L)).thenReturn(Optional.of(usuario));
         when(ordemServicoRepository.save(any(OrdemServico.class))).thenAnswer(inv -> inv.getArgument(0));

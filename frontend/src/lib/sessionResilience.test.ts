@@ -158,7 +158,7 @@ describe('UX-009: Estabilização e Resiliência — Testes Automatizados', () =
       const fim = formatarDataFimParaApi('2026-09-30');
 
       assert.equal(inicio, `2026-09-01T00:00:00${OFFSET_PADRAO_SP}`);
-      assert.equal(fim, `2026-09-30T23:59:59${OFFSET_PADRAO_SP}`);
+      assert.equal(fim, `2026-09-30T23:59:59.999999${OFFSET_PADRAO_SP}`);
       assert.ok(!inicio.endsWith('Z'));
       assert.ok(!fim.endsWith('Z'));
     });

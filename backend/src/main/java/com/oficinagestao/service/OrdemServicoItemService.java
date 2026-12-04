@@ -79,6 +79,8 @@ public class OrdemServicoItemService {
         }
 
         BigDecimal quantidade = dto.quantidade();
+        PrecisaoComercial.quantidade(quantidade);
+        PrecisaoComercial.monetario(dto.valorDesconto());
         if (quantidade == null || quantidade.compareTo(BigDecimal.ZERO) <= 0) {
             throw new BusinessException("A quantidade da peça deve ser maior que zero.");
         }
@@ -97,6 +99,7 @@ public class OrdemServicoItemService {
         }
 
         BigDecimal saldoPosterior = saldoAnterior.subtract(quantidade);
+        PrecisaoComercial.quantidade(saldoPosterior);
         produto.setEstoqueAtual(saldoPosterior);
         produtoRepository.save(produto);
         notificacaoService.verificarEstoqueProduto(produto);
@@ -108,6 +111,7 @@ public class OrdemServicoItemService {
             subtotal = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
         }
 
+        PrecisaoComercial.monetario(subtotal);
         OrdemServicoItem item = new OrdemServicoItem(
                 os,
                 produto,
@@ -150,6 +154,12 @@ public class OrdemServicoItemService {
 
     @Transactional
     public void removerItem(Long ordemServicoId, Long itemId, Long usuarioId, HttpServletRequest request) {
+        removerItem(ordemServicoId, itemId, usuarioId, request, null);
+    }
+
+    @Transactional
+    public void removerItem(Long ordemServicoId, Long itemId, Long usuarioId, HttpServletRequest request,
+                            BigDecimal descontoConfirmado) {
         OrdemServico os = ordemServicoRepository.findByIdWithLock(ordemServicoId)
                 .orElseThrow(() -> new ResourceNotFoundException("Ordem de Serviço não encontrada com o ID: " + ordemServicoId));
 
@@ -168,6 +178,7 @@ public class OrdemServicoItemService {
         BigDecimal saldoAnterior = produto.getEstoqueAtual() != null ? produto.getEstoqueAtual() : BigDecimal.ZERO;
         BigDecimal saldoPosterior = saldoAnterior.add(quantidadeDevolvida);
 
+        PrecisaoComercial.quantidade(saldoPosterior);
         produto.setEstoqueAtual(saldoPosterior);
         produtoRepository.save(produto);
         notificacaoService.verificarEstoqueProduto(produto);
@@ -188,6 +199,7 @@ public class OrdemServicoItemService {
 
         ordemServicoItemRepository.delete(item);
 
+        if (descontoConfirmado != null) os.setValorDesconto(descontoConfirmado);
         recalcularValoresOS(os);
         ordemServicoRepository.save(os);
 

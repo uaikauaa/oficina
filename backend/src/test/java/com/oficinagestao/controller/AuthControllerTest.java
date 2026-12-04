@@ -152,7 +152,8 @@ class AuthControllerTest {
         );
 
         List<String> cookies = response.getHeaders().get(HttpHeaders.SET_COOKIE);
-        assertTrue(cookies != null && cookies.size() == 2);
+        assertTrue(cookies != null && cookies.size() == 3);
+        assertTrue(cookies.stream().anyMatch(cookie -> cookie.startsWith("XSRF-TOKEN=") && cookie.contains("Max-Age=0")));
         assertTrue(cookies.stream().anyMatch(cookie -> cookie.startsWith("access_token=")
                 && cookie.contains("HttpOnly") && cookie.contains("Secure")
                 && cookie.contains("SameSite=Lax") && cookie.contains("Path=/")));
