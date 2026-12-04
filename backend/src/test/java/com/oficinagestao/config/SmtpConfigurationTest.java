@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class SmtpConfigurationTest {
 
     private static final String STRONG_SECRET = "chave-secreta-de-producao-com-mais-de-32-caracteres-para-hmac-sha256";
-    private static final String VALID_PROD_CORS = "https://app.oficinagestao.com.br";
+    private static final String VALID_PROD_CORS = "https://app.example.invalid";
 
     @Test
     @DisplayName("ACH-01: Defaults de timeout SMTP devem ser 15s (conexão), 25s (leitura) e 25s (escrita)")

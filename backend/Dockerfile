@@ -9,9 +9,12 @@ RUN mvn -B -ntp package -Dmaven.test.skip=true -Dproject.build.outputTimestamp=$
 
 FROM eclipse-temurin:21-jre-alpine@sha256:82cf3d9ccbe1ed46252008d51b2f2329e6b9e8a2f4394c4bebefc3ea7f4b1372 AS runtime
 
-# The pinned upstream image predates Alpine's libexpat security update.
-# Pin only the corrected package; a missing version must fail the build.
-RUN apk add --no-cache 'libexpat=2.11.0-r0' 'libfontenc=1.1.10-r0' 'libcrypto3=3.5.10-r0' 'libssl3=3.5.10-r0' 'openssl=3.5.10-r0' 'zlib=1.4-r0' && rm -f /var/log/apk.log
+# Pin the Alpine 3.24 runtime security updates, including the BusyBox subpackages.
+RUN apk add --no-cache \
+    'busybox=1.37.0-r32' 'busybox-binsh=1.37.0-r32' 'ssl_client=1.37.0-r32' \
+    'gnutls=3.8.14-r0' 'libexpat=2.11.0-r0' 'libfontenc=1.1.10-r0' \
+    'libcrypto3=3.5.10-r0' 'libssl3=3.5.10-r0' 'openssl=3.5.10-r0' 'zlib=1.4-r0' \
+    && rm -f /var/log/apk.log
 
 ARG SOURCE_REVISION=development
 LABEL org.opencontainers.image.source="https://github.com/uaikauaa/oficina" \

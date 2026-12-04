@@ -4,6 +4,7 @@ import com.oficinagestao.entity.Role;
 import com.oficinagestao.entity.Usuario;
 import com.oficinagestao.repository.RoleRepository;
 import com.oficinagestao.repository.UsuarioRepository;
+import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -11,6 +12,8 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.transaction.annotation.Transactional;
 
 @Component
@@ -21,6 +24,7 @@ public class AdminAccountBootstrap implements ApplicationRunner {
     private final UsuarioRepository usuarioRepository;
     private final RoleRepository roleRepository;
     private final PasswordEncoder passwordEncoder;
+    private final Environment environment;
 
     @Value("${INITIAL_ADMIN_NAME:Administrador}")
     private String adminName;
@@ -34,16 +38,22 @@ public class AdminAccountBootstrap implements ApplicationRunner {
     public AdminAccountBootstrap(
             UsuarioRepository usuarioRepository,
             RoleRepository roleRepository,
-            PasswordEncoder passwordEncoder
+            PasswordEncoder passwordEncoder,
+            Environment environment
     ) {
         this.usuarioRepository = usuarioRepository;
         this.roleRepository = roleRepository;
         this.passwordEncoder = passwordEncoder;
+        this.environment = environment;
     }
 
     @Override
     @Transactional
     public void run(ApplicationArguments args) {
+        if (environment.acceptsProfiles(Profiles.of("cloud"))) {
+            rejectCloudBootstrapSecrets();
+            return;
+        }
         String targetEmail = adminEmail != null ? adminEmail.trim().toLowerCase() : "";
 
         // Se a conta com o e-mail configurado já existe no sistema, nada a fazer
@@ -85,5 +95,13 @@ public class AdminAccountBootstrap implements ApplicationRunner {
 
         usuarioRepository.save(admin);
         log.info("Inicialização: Conta administrativa da proprietária criada com sucesso para o email: [{}] com perfil ROLE_ADMIN.", admin.getEmail());
+    }
+
+    @PostConstruct
+    public void rejectCloudBootstrapSecrets() {
+        if (environment.acceptsProfiles(Profiles.of("cloud"))
+                && ((adminEmail != null && !adminEmail.isBlank()) || (adminPassword != null && !adminPassword.isBlank()))) {
+            throw new IllegalStateException("Cloud runtime must not receive initial administrator credentials");
+        }
     }
 }

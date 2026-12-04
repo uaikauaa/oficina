@@ -10,8 +10,12 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
+import org.springframework.http.HttpMethod;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.util.ServletRequestPathUtils;
+import org.springframework.web.util.pattern.PathPattern;
+import org.springframework.web.util.pattern.PathPatternParser;
 
 import java.io.IOException;
 import java.util.List;
@@ -21,6 +25,8 @@ import java.util.stream.Collectors;
 
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
+    private static final PathPattern LIVENESS_PATH =
+            PathPatternParser.defaultInstance.parse("/internal/health/live");
 
     private final JwtService jwtService;
     private final UsuarioRepository usuarioRepository;
@@ -28,6 +34,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     public JwtAuthenticationFilter(JwtService jwtService, UsuarioRepository usuarioRepository) {
         this.jwtService = jwtService;
         this.usuarioRepository = usuarioRepository;
+    }
+
+    @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        if (!HttpMethod.GET.matches(request.getMethod())) return false;
+        try {
+            return LIVENESS_PATH.matches(ServletRequestPathUtils.parse(request).pathWithinApplication());
+        } catch (IllegalArgumentException malformedPath) {
+            return false;
+        }
     }
 
     @Override

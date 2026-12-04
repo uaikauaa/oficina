@@ -13,8 +13,17 @@ jobs:
   image-audit:
     name: Imagens backend/frontend, Trivy, SBOM e segredos
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
+      - name: Rejeitar origem fork sem produzir auditoria reutilizavel
+        env:
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]]; then
+            echo '::error::OCI de fork nao pode ser promovido para auditoria privilegiada.'
+            exit 1
+          fi
       - name: Checkout sem credenciais persistentes
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -30,7 +39,7 @@ jobs:
           grep ' trivy_0.74.0_Linux-64bit.tar.gz$' trivy_0.74.0_checksums.txt | sha256sum --check
           tar -xzf trivy_0.74.0_Linux-64bit.tar.gz trivy
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - name: Construir duas vezes sem cache e comparar digests OCI
+      - name: Construir imagens duas vezes sem cache e comparar digests OCI
         env:
           OFICINA_ACTIONS_KEY_FILE: ${{ runner.temp }}/next-actions-build-key
           OFICINA_BUILD_OUTPUT: ${{ runner.temp }}/release-images
@@ -38,12 +47,13 @@ jobs:
           set -euo pipefail
           node -e 'require("fs").writeFileSync(process.env.OFICINA_ACTIONS_KEY_FILE, require("crypto").randomBytes(32).toString("base64"), {mode: 0o600})'
           node scripts/build-release-images.mjs --verify-reproducible
-      - name: Gerar SBOM das duas imagens
+          sha256sum "$RUNNER_TEMP/release-images/migrations-1.oci.tar" | cut -d ' ' -f 1 > "$RUNNER_TEMP/release-images/migrations-1.oci.tar.sha256"
+      - name: Gerar SBOM das tres imagens
         run: |
           set -euo pipefail
           # Trivy accepts an OCI layout directory, not an OCI tar archive.
           # Extract the exact compared archives; this does not convert/rebuild layers.
-          for service in backend frontend; do
+          for service in backend frontend migrations; do
             mkdir "$RUNNER_TEMP/oci-$service"
             tar -xf "$RUNNER_TEMP/release-images/$service-1.oci.tar" -C "$RUNNER_TEMP/oci-$service"
             trivy image --input "$RUNNER_TEMP/oci-$service" --offline-scan --format cyclonedx --output "$RUNNER_TEMP/sbom-$service.json"
@@ -54,9 +64,58 @@ jobs:
           # SBOM scan avoids Maven Central POM enrichment, which returned HTTP 429 on shared runners.
           trivy sbom --offline-scan --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-backend.json" "$RUNNER_TEMP/sbom-backend.json"
           trivy sbom --offline-scan --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-frontend.json" "$RUNNER_TEMP/sbom-frontend.json"
+          trivy sbom --offline-scan --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-migrations.json" "$RUNNER_TEMP/sbom-migrations.json"
           trivy image --input "$RUNNER_TEMP/oci-backend" --offline-scan --scanners secret --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-backend-secrets.json"
           trivy image --input "$RUNNER_TEMP/oci-frontend" --offline-scan --scanners secret --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-frontend-secrets.json"
+          trivy image --input "$RUNNER_TEMP/oci-migrations" --offline-scan --scanners secret --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-migrations-secrets.json"
           trivy fs --offline-scan --scanners secret --skip-dirs .git --skip-dirs frontend/node_modules --skip-dirs frontend/.next --skip-dirs backend/target --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-files.json" .
+      - name: Instalar age 1.3.2 por checksum
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --location --silent --show-error --retry 3 -O https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-linux-amd64.tar.gz
+          echo 'cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10  age-v1.3.2-linux-amd64.tar.gz' | sha256sum --check
+          tar -xzf age-v1.3.2-linux-amd64.tar.gz age/age
+          chmod +x age/age
+          ./age/age --version
+      - name: Cifrar os tres OCI exatos com chave publica
+        env:
+          SCOUT_AGE_RECIPIENT: ${{ vars.SCOUT_AGE_RECIPIENT }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "${SCOUT_AGE_RECIPIENT:-}" =~ ^age1[a-z0-9]{50,}$ ]] || { echo '::error::Recipient age ausente ou invalido'; exit 1; }
+          for service in backend frontend migrations; do
+            "$RUNNER_TEMP/age/age" -r "$SCOUT_AGE_RECIPIENT" -o "$RUNNER_TEMP/$service.oci.tar.age" "$RUNNER_TEMP/release-images/$service-1.oci.tar"
+          done
+          node <<'NODE'
+          const fs = require('fs');
+          const crypto = require('crypto');
+          const path = require('path');
+          const root = process.env.RUNNER_TEMP;
+          const release = JSON.parse(fs.readFileSync(path.join(root, 'release-images/release-manifest.json')));
+          if (release.sourceSha !== process.env.SOURCE_SHA || release.inputs.platform !== 'linux/amd64' || release.reproduced !== true) throw Error('release identity invalid');
+          const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+          const transfer = { repository: process.env.GITHUB_REPOSITORY, sourceSha: release.sourceSha, runId: Number(process.env.GITHUB_RUN_ID), runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT), platform: release.inputs.platform, images: {} };
+          for (const service of ['backend', 'frontend', 'migrations']) {
+            const archive = path.join(root, `release-images/${service}-1.oci.tar`);
+            const cipher = path.join(root, `${service}.oci.tar.age`);
+            if (!/^sha256:[a-f0-9]{64}$/.test(release.images[service].digest)) throw Error(`${service}: invalid manifest digest`);
+            transfer.images[service] = { manifestDigest: release.images[service].digest, tarSha256: sha256(archive), cipherSha256: sha256(cipher) };
+          }
+          fs.writeFileSync(path.join(root, 'transfer-manifest.json'), JSON.stringify(transfer, null, 2) + '\n');
+          NODE
+      - name: Preservar OCI exclusivamente cifrados para scanner confiavel
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scout-oci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            ${{ runner.temp }}/transfer-manifest.json
+            ${{ runner.temp }}/backend.oci.tar.age
+            ${{ runner.temp }}/frontend.oci.tar.age
+            ${{ runner.temp }}/migrations.oci.tar.age
+          if-no-files-found: error
+          retention-days: 7
       - name: Preservar relatórios do SHA
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -65,32 +124,45 @@ jobs:
           path: |
             ${{ runner.temp }}/trivy-backend.json
             ${{ runner.temp }}/trivy-frontend.json
+            ${{ runner.temp }}/trivy-migrations.json
             ${{ runner.temp }}/trivy-backend-secrets.json
             ${{ runner.temp }}/trivy-frontend-secrets.json
+            ${{ runner.temp }}/trivy-migrations-secrets.json
             ${{ runner.temp }}/trivy-files.json
             ${{ runner.temp }}/sbom-backend.json
             ${{ runner.temp }}/sbom-frontend.json
+            ${{ runner.temp }}/sbom-migrations.json
             ${{ runner.temp }}/release-images/release-manifest.json
+            ${{ runner.temp }}/release-images/migrations-1.oci.tar
+            ${{ runner.temp }}/release-images/migrations-1.oci.tar.sha256
           if-no-files-found: ignore
           retention-days: 7
       - name: Remover chave efemera de build
         if: always()
         run: rm -f "$RUNNER_TEMP/next-actions-build-key"
+      - name: Remover apenas OCI temporarios deste runner
+        if: always()
+        run: |
+          for service in backend frontend migrations; do
+            rm -f "$RUNNER_TEMP/release-images/$service-1.oci.tar" "$RUNNER_TEMP/release-images/$service-2.oci.tar" "$RUNNER_TEMP/$service.oci.tar.age"
+            rm -rf "$RUNNER_TEMP/oci-$service"
+          done
   flyway-real:
     name: Flyway real em PostgreSQL descartavel
+    needs: image-audit
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_DB: oficina_migrations_ci
+          POSTGRES_DB: oficina_test_migration_ci
           POSTGRES_USER: ci_isolado
           POSTGRES_PASSWORD: senha-sintetica-ci
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U ci_isolado -d oficina_migrations_ci"
+          --health-cmd "pg_isready -U ci_isolado -d oficina_test_migration_ci"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -100,36 +172,95 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Baixar artefato auditado do mesmo SHA
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: image-audit-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/audited-images
+      - name: Verificar OCI auditado e carregar runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected_sha='${{ github.event.pull_request.head.sha || github.sha }}'
+          manifest="$RUNNER_TEMP/audited-images/release-images/release-manifest.json"
+          archive="$RUNNER_TEMP/audited-images/release-images/migrations-1.oci.tar"
+          checksum="$RUNNER_TEMP/audited-images/release-images/migrations-1.oci.tar.sha256"
+          test -f "$manifest" && test -f "$archive" && test -f "$checksum"
+          test "$(node -p 'require(process.argv[1]).sourceSha' "$manifest")" = "$expected_sha"
+          digest=$(node -p 'require(process.argv[1]).images.migrations.digest' "$manifest")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          expected_platform=$(node -p 'require(process.argv[1]).inputs.platform' "$manifest")
+          test "$expected_platform" = linux/amd64
+          expected_tar=$(cat "$checksum")
+          [[ "$expected_tar" =~ ^[a-f0-9]{64}$ ]]
+          test "$(sha256sum "$archive" | cut -d ' ' -f 1)" = "$expected_tar"
+          test "$(tar -xOf "$archive" index.json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).manifests.length')" = 1
+          test "$(tar -xOf "$archive" index.json | node -p 'const p=JSON.parse(require("fs").readFileSync(0,"utf8")).manifests[0].platform; p.os+"/"+p.architecture')" = "$expected_platform"
+          test "$(tar -xOf "$archive" index.json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).manifests[0].digest')" = "$digest"
+          manifest_blob="blobs/sha256/${digest#sha256:}"
+          test "$(tar -xOf "$archive" "$manifest_blob" | sha256sum | cut -d ' ' -f 1)" = "${digest#sha256:}"
+          config_digest=$(tar -xOf "$archive" "$manifest_blob" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).config.digest')
+          [[ "$config_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          test "$(tar -xOf "$archive" "blobs/sha256/${config_digest#sha256:}" | sha256sum | cut -d ' ' -f 1)" = "${config_digest#sha256:}"
+          layers=$(tar -xOf "$archive" "$manifest_blob" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).layers.map(layer=>layer.digest).join(" ")')
+          test -n "$layers"
+          for layer in $layers; do
+            [[ "$layer" =~ ^sha256:[a-f0-9]{64}$ ]]
+            test "$(tar -xOf "$archive" "blobs/sha256/${layer#sha256:}" | sha256sum | cut -d ' ' -f 1)" = "${layer#sha256:}"
+          done
+          command -v skopeo >/dev/null
+          skopeo --version
+          docker version --format 'Docker Server {{.Server.Version}}'
+          docker info --format 'Docker storage {{.Driver}} {{json .DriverStatus}}'
+          loaded_ref="oficina-migrations-audited:$expected_sha"
+          skopeo copy --format v2s2 "oci-archive:$archive" "docker-daemon:$loaded_ref"
+          loaded_id=$(docker image inspect "$loaded_ref" --format '{{.Id}}')
+          test "$loaded_id" = "$config_digest"
+          test "$(docker image inspect "$loaded_id" --format '{{.Os}}/{{.Architecture}}')" = "$expected_platform"
+          expected_layers=$(tar -xOf "$archive" "blobs/sha256/${config_digest#sha256:}" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).rootfs.diff_ids.join("\n")')
+          test -n "$expected_layers"
+          loaded_layers=$(docker image inspect "$loaded_id" --format '{{range .RootFS.Layers}}{{println .}}{{end}}')
+          test "$loaded_layers" = "$expected_layers"
+          test "$(docker image inspect "$loaded_id" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$expected_sha"
+          echo "MIGRATION_IMAGE_ID=$loaded_id" >> "$GITHUB_ENV"
+      - name: Java 21 para testes do runner
+        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Testar guardas do runner de migration
+        shell: bash
+        run: mvn -B -ntp -f backend/migration-runner/pom.xml test
       - name: Aplicar as migrations REAIS do projeto
         shell: bash
         run: |
           set -euo pipefail
           test -d backend/src/main/resources/db/migration
-          docker run --rm --network host \
-            -v "$GITHUB_WORKSPACE/backend/src/main/resources/db/migration:/flyway/sql:ro" \
-            flyway/flyway:11.14.1@sha256:ba032dc3fc4510694e1d096e2491ef562e42170ed91eec66ee5377b1124913d8 \
-            -url=jdbc:postgresql://127.0.0.1:5432/oficina_migrations_ci \
-            -user=ci_isolado -password=senha-sintetica-ci \
-            -connectRetries=15 -locations=filesystem:/flyway/sql migrate
+          docker run --rm --pull=never --network host \
+            -e MIGRATION_SYNTHETIC_TEST=true \
+            -e MIGRATION_DB_URL=jdbc:postgresql://127.0.0.1:5432/oficina_test_migration_ci \
+            -e MIGRATION_DB_USERNAME=ci_isolado \
+            -e MIGRATION_DB_PASSWORD=senha-sintetica-ci \
+            "$MIGRATION_IMAGE_ID" migrate
       - name: Validar historico Flyway no banco descartavel
         shell: bash
         run: |
           set -euo pipefail
           node scripts/check-flyway-baseline.mjs
           actual=$(docker run --rm --network host -e PGPASSWORD=senha-sintetica-ci postgres:16-alpine \
-            psql -h 127.0.0.1 -U ci_isolado -d oficina_migrations_ci -Atc \
+            psql -h 127.0.0.1 -U ci_isolado -d oficina_test_migration_ci -Atc \
             "SELECT count(*) FROM flyway_schema_history WHERE success AND version='24' AND type='SQL_BASELINE' AND script='B24__neutral_initial_schema.sql';")
           test "$actual" -eq 1
           clean=$(docker run --rm --network host -e PGPASSWORD=senha-sintetica-ci postgres:16-alpine \
-            psql -h 127.0.0.1 -U ci_isolado -d oficina_migrations_ci -Atc \
+            psql -h 127.0.0.1 -U ci_isolado -d oficina_test_migration_ci -Atc \
             "SELECT (SELECT count(*)=0 FROM usuarios) AND (SELECT count(*)=1 FROM configuracao_oficina WHERE nome_fantasia='Oficina não configurada' AND cnpj IS NULL AND email IS NULL AND responsavel IS NULL);")
           test "$clean" = t
-          docker run --rm --network host \
-            -v "$GITHUB_WORKSPACE/backend/src/main/resources/db/migration:/flyway/sql:ro" \
-            flyway/flyway:11.14.1@sha256:ba032dc3fc4510694e1d096e2491ef562e42170ed91eec66ee5377b1124913d8 \
-            -url=jdbc:postgresql://127.0.0.1:5432/oficina_migrations_ci \
-            -user=ci_isolado -password=senha-sintetica-ci \
-            -locations=filesystem:/flyway/sql validate
+          docker run --rm --pull=never --network host \
+            -e MIGRATION_SYNTHETIC_TEST=true \
+            -e MIGRATION_DB_URL=jdbc:postgresql://127.0.0.1:5432/oficina_test_migration_ci \
+            -e MIGRATION_DB_USERNAME=ci_isolado \
+            -e MIGRATION_DB_PASSWORD=senha-sintetica-ci \
+            "$MIGRATION_IMAGE_ID" validate
 
   playwright:
     name: Playwright - fluxos com API mockada

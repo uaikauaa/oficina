@@ -20,7 +20,7 @@ public class EmailServiceImpl implements EmailService {
     @Autowired
     public EmailServiceImpl(
             @Autowired(required = false) JavaMailSender mailSender,
-            @Value("${app.mail.from:noreply@oficinagestao.com.br}") String fromEmail,
+            @Value("${app.mail.from:}") String fromEmail,
             @Value("${spring.profiles.active:dev}") String activeProfile
     ) {
         this.mailSender = mailSender;

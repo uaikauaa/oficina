@@ -12,6 +12,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.boot.DefaultApplicationArguments;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Optional;
@@ -21,6 +23,22 @@ import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class AdminAccountBootstrapTest {
+    @Test
+    void cloudRejectsBootstrapCredentialsWithoutWriting() {
+        when(environment.acceptsProfiles(any(Profiles.class))).thenReturn(true);
+        ReflectionTestUtils.setField(bootstrap, "adminEmail", "synthetic@example.invalid");
+        ReflectionTestUtils.setField(bootstrap, "adminPassword", "SyntheticBootstrap#2026!");
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, bootstrap::rejectCloudBootstrapSecrets);
+        verifyNoInteractions(usuarioRepository, roleRepository, passwordEncoder);
+    }
+
+    @Test
+    void cloudWithoutBootstrapCredentialsDoesNotWrite() {
+        when(environment.acceptsProfiles(any(Profiles.class))).thenReturn(true);
+        bootstrap.run(new DefaultApplicationArguments());
+        verifyNoInteractions(usuarioRepository, roleRepository, passwordEncoder);
+    }
 
     @Test
     void missingNameUsesNeutralLabelAndNeverInventsBusinessIdentity() {
@@ -43,6 +61,9 @@ class AdminAccountBootstrapTest {
 
     @Mock
     private PasswordEncoder passwordEncoder;
+
+    @Mock
+    private Environment environment;
 
     @InjectMocks
     private AdminAccountBootstrap bootstrap;

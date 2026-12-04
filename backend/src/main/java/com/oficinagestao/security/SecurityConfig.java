@@ -81,6 +81,7 @@ public class SecurityConfig {
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> {
+                    auth.requestMatchers(HttpMethod.GET, "/internal/health/live").permitAll();
                     // Endpoint de health check público (avaliando conectividade com PostgreSQL)
                     auth.requestMatchers("/api/health").permitAll()
                             .requestMatchers("/actuator/health").permitAll();

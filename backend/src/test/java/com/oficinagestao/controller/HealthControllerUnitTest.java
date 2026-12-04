@@ -81,4 +81,20 @@ class HealthControllerUnitTest {
         }
         verify(dataSource, times(1)).getConnection();
     }
+
+    @Test
+    void databaseRecoveryIsVisibleAfterExistingCacheExpires() throws Exception {
+        when(dataSource.getConnection()).thenThrow(new SQLException("synthetic outage")).thenReturn(connection);
+        when(connection.isValid(2)).thenReturn(true);
+
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, healthController.health().getStatusCode());
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, healthController.health().getStatusCode());
+        verify(dataSource, times(1)).getConnection();
+
+        var sampledAt = HealthController.class.getDeclaredField("sampledAt");
+        sampledAt.setAccessible(true);
+        sampledAt.setLong(healthController, System.nanoTime() - java.time.Duration.ofSeconds(4).toNanos());
+        assertEquals(HttpStatus.OK, healthController.health().getStatusCode());
+        verify(dataSource, times(2)).getConnection();
+    }
 }
