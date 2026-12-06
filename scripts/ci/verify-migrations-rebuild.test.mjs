@@ -29,7 +29,7 @@ function fixture(change = {}) {
     platform: { os: 'linux', architecture: 'amd64' } }] }));
   writeFileSync(path.join(layout, 'oci-layout'), JSON.stringify({ imageLayoutVersion: '1.0.0' }));
   const archive = path.join(root, 'image.tar');
-  execFileSync('tar', ['-cf', archive, '-C', layout, '.']);
+  execFileSync('tar', ['-cf', archive, '-C', layout, 'index.json', 'oci-layout', 'blobs']);
   const inputs = { platform: 'linux/amd64', buildkit: 'pinned@sha256:' + 'b'.repeat(64) };
   const producer = { sourceSha: sha, sourceDateEpoch: 1, inputs, reproduced: true,
     images: { migrations: { digest: manifestDigest, comparedDigests: [manifestDigest, manifestDigest] } } };
@@ -69,14 +69,14 @@ test('wrong platform stops before image execution', () => {
 test('tampered manifest stops before image execution', () => {
   assert.throws(() => run({}, f => {
     writeFileSync(path.join(f.layout, 'blobs/sha256', f.manifestDigest.slice(7)), '{}');
-    execFileSync('tar', ['-cf', f.archive, '-C', f.layout, '.']);
+    execFileSync('tar', ['-cf', f.archive, '-C', f.layout, 'index.json', 'oci-layout', 'blobs']);
   }));
 });
 test('tampered configuration and layer stop before image execution', () => {
   for (const digest of ['configDigest', 'layerDigest']) {
     assert.throws(() => run({}, f => {
       writeFileSync(path.join(f.layout, 'blobs/sha256', f[digest].slice(7)), 'tampered');
-      execFileSync('tar', ['-cf', f.archive, '-C', f.layout, '.']);
+      execFileSync('tar', ['-cf', f.archive, '-C', f.layout, 'index.json', 'oci-layout', 'blobs']);
     }));
   }
 });
