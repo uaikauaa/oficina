@@ -29,6 +29,12 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Fixar Node 22 para orquestracao do build
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '22'
+      - name: Validar politica de artefatos e identidade OCI
+        run: node --test scripts/ci/artifact-policy.test.mjs scripts/ci/verify-migrations-rebuild.test.mjs
       - name: Instalar Trivy 0.74.0 com checksum verificado
         run: |
           set -euo pipefail
@@ -47,7 +53,6 @@ jobs:
           set -euo pipefail
           node -e 'require("fs").writeFileSync(process.env.OFICINA_ACTIONS_KEY_FILE, require("crypto").randomBytes(32).toString("base64"), {mode: 0o600})'
           node scripts/build-release-images.mjs --verify-reproducible
-          sha256sum "$RUNNER_TEMP/release-images/migrations-1.oci.tar" | cut -d ' ' -f 1 > "$RUNNER_TEMP/release-images/migrations-1.oci.tar.sha256"
       - name: Gerar SBOM das tres imagens
         run: |
           set -euo pipefail
@@ -116,25 +121,20 @@ jobs:
             ${{ runner.temp }}/migrations.oci.tar.age
           if-no-files-found: error
           retention-days: 7
-      - name: Preservar relatórios do SHA
+      - name: Resumir auditoria sem publicar arquivos brutos
+        if: always()
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          JOB_STATUS: ${{ job.status }}
+        run: node scripts/ci/summarize-artifacts.mjs image-audit "$RUNNER_TEMP/image-audit-summary.json"
+      - name: Preservar relatorio sanitizado do SHA
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: image-audit-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
-            ${{ runner.temp }}/trivy-backend.json
-            ${{ runner.temp }}/trivy-frontend.json
-            ${{ runner.temp }}/trivy-migrations.json
-            ${{ runner.temp }}/trivy-backend-secrets.json
-            ${{ runner.temp }}/trivy-frontend-secrets.json
-            ${{ runner.temp }}/trivy-migrations-secrets.json
-            ${{ runner.temp }}/trivy-files.json
-            ${{ runner.temp }}/sbom-backend.json
-            ${{ runner.temp }}/sbom-frontend.json
-            ${{ runner.temp }}/sbom-migrations.json
+            ${{ runner.temp }}/image-audit-summary.json
             ${{ runner.temp }}/release-images/release-manifest.json
-            ${{ runner.temp }}/release-images/migrations-1.oci.tar
-            ${{ runner.temp }}/release-images/migrations-1.oci.tar.sha256
           if-no-files-found: ignore
           retention-days: 7
       - name: Remover chave efemera de build
@@ -177,23 +177,37 @@ jobs:
         with:
           name: image-audit-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/audited-images
-      - name: Verificar OCI auditado e carregar runner
+      - name: Fixar Node 22 para rebuild e verificacao
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '22'
+      - name: Rebuild independente da imagem migrations do mesmo SHA
+        env:
+          OFICINA_ACTIONS_KEY_FILE: ${{ runner.temp }}/flyway-build-key
+          OFICINA_BUILD_OUTPUT: ${{ runner.temp }}/flyway-rebuild
+        run: |
+          set -euo pipefail
+          node -e 'require("fs").writeFileSync(process.env.OFICINA_ACTIONS_KEY_FILE, require("crypto").randomBytes(32).toString("base64"), {mode: 0o600})'
+          node scripts/build-release-images.mjs --migrations-only
+          rm -f "$OFICINA_ACTIONS_KEY_FILE"
+      - name: Verificar identidade OCI e carregar runner
         shell: bash
         run: |
           set -euo pipefail
           expected_sha='${{ github.event.pull_request.head.sha || github.sha }}'
           manifest="$RUNNER_TEMP/audited-images/release-images/release-manifest.json"
-          archive="$RUNNER_TEMP/audited-images/release-images/migrations-1.oci.tar"
-          checksum="$RUNNER_TEMP/audited-images/release-images/migrations-1.oci.tar.sha256"
-          test -f "$manifest" && test -f "$archive" && test -f "$checksum"
+          archive="$RUNNER_TEMP/flyway-rebuild/migrations-1.oci.tar"
+          rebuilt="$RUNNER_TEMP/flyway-rebuild/release-manifest.json"
+          test -f "$manifest" && test -f "$archive" && test -f "$rebuilt"
+          node scripts/ci/verify-migrations-rebuild.mjs "$manifest" "$rebuilt" "$archive" "$expected_sha"
           test "$(node -p 'require(process.argv[1]).sourceSha' "$manifest")" = "$expected_sha"
+          test "$(node -p 'require(process.argv[1]).sourceSha' "$rebuilt")" = "$expected_sha"
           digest=$(node -p 'require(process.argv[1]).images.migrations.digest' "$manifest")
+          test "$(node -p 'require(process.argv[1]).images.migrations.digest' "$rebuilt")" = "$digest"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           expected_platform=$(node -p 'require(process.argv[1]).inputs.platform' "$manifest")
           test "$expected_platform" = linux/amd64
-          expected_tar=$(cat "$checksum")
-          [[ "$expected_tar" =~ ^[a-f0-9]{64}$ ]]
-          test "$(sha256sum "$archive" | cut -d ' ' -f 1)" = "$expected_tar"
+          test "$(node -p 'JSON.stringify(require(process.argv[1]).inputs)' "$rebuilt")" = "$(node -p 'JSON.stringify(require(process.argv[1]).inputs)' "$manifest")"
           test "$(tar -xOf "$archive" index.json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).manifests.length')" = 1
           test "$(tar -xOf "$archive" index.json | node -p 'const p=JSON.parse(require("fs").readFileSync(0,"utf8")).manifests[0].platform; p.os+"/"+p.architecture')" = "$expected_platform"
           test "$(tar -xOf "$archive" index.json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).manifests[0].digest')" = "$digest"
@@ -223,6 +237,10 @@ jobs:
           test "$loaded_layers" = "$expected_layers"
           test "$(docker image inspect "$loaded_id" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$expected_sha"
           echo "MIGRATION_IMAGE_ID=$loaded_id" >> "$GITHUB_ENV"
+      - name: Limpar OCI reconstruido do runner
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/flyway-rebuild/migrations-1.oci.tar" "$RUNNER_TEMP/flyway-build-key"
       - name: Java 21 para testes do runner
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
         with:
@@ -299,12 +317,17 @@ jobs:
         env:
           CI: 'true'
         run: npx playwright test --project=chromium
-      - name: Guardar evidencias em caso de falha
+      - name: Resumir falha sem publicar trace
+        if: failure()
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          JOB_STATUS: ${{ job.status }}
+        run: node scripts/ci/summarize-artifacts.mjs playwright "$RUNNER_TEMP/playwright-summary.json"
+      - name: Guardar resumo de falha
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: playwright-evidencias
           path: |
-            frontend/test-results/
-            frontend/playwright-report/
+            ${{ runner.temp }}/playwright-summary.json
           if-no-files-found: ignore

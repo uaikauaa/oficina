@@ -50,13 +50,17 @@ jobs:
         run: npm run build
       - name: Stack sintetica completa e duas JVMs com reinicializacao
         run: node scripts/test-real-stack-local.mjs
-      - name: Salvar diagnosticos em caso de falha
+      - name: Resumir falha sem publicar trace ou log
+        if: failure()
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          JOB_STATUS: ${{ job.status }}
+        run: node scripts/ci/summarize-artifacts.mjs real-integration "$RUNNER_TEMP/real-integration-summary.json"
+      - name: Salvar resumo de falha
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: real-integration-diagnostics
           path: |
-            frontend/test-results/
-            frontend/playwright-report/
-            audit-hardening-real-backend.log
+            ${{ runner.temp }}/real-integration-summary.json
           if-no-files-found: ignore
