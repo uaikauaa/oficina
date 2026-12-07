@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -62,15 +63,38 @@ def download(package, version, directory):
 
 
 def helper(directory, *args):
+    if os.name != "posix":
+        fail("Alpine helper requires Linux")
     command = [
         "docker", "run", "--rm", "--pull=never", "--platform", "linux/amd64",
+        "--user", f"{os.geteuid()}:{os.getegid()}",
         "--network", "none", "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", "--read-only",
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m",
         "--mount", f"type=bind,src={directory},dst=/proof",
         HELPER, *args,
     ]
-    return subprocess.run(command, check=True, text=True, capture_output=True, timeout=60).stdout
+    operation = "apk verify" if args[:2] == ("apk", "verify") else (
+        "apk extract" if args[:2] == ("apk", "extract") else "helper")
+    try:
+        return subprocess.run(command, check=True, text=True, capture_output=True, timeout=60).stdout
+    except subprocess.TimeoutExpired:
+        fail(f"Alpine {operation}: timeout")
+    except OSError:
+        fail(f"Alpine {operation}: execution failed")
+    except subprocess.CalledProcessError as error:
+        diagnostic = ((error.stderr or "") + "\n" + (error.stdout or "")).lower()
+        if "permission denied" in diagnostic or "operation not permitted" in diagnostic:
+            category = "permission denied"
+        elif "signature" in diagnostic or "untrusted" in diagnostic or "bad" in diagnostic:
+            category = "signature or integrity invalid"
+        elif "corrupt" in diagnostic or "truncated" in diagnostic:
+            category = "APK corrupted"
+        elif "no such file" in diagnostic or "not found" in diagnostic:
+            category = "file unavailable"
+        else:
+            category = "unclassified failure"
+        fail(f"Alpine {operation}: {category} (exit {error.returncode})")
 
 
 def verify_keys(directory):

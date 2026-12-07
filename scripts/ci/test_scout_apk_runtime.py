@@ -2,9 +2,9 @@
 """Exercise the production APK verifier with real Docker and official APKs."""
 
 import importlib.util
+import json
 import os
 from pathlib import Path
-import re
 import stat
 import subprocess
 import tempfile
@@ -17,12 +17,15 @@ apk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(apk)
 
 
-def safe_error(error):
-    message = (error.stderr or "").strip().splitlines()
-    first = message[0] if message else "no helper stderr"
-    first = re.sub(r"/[^\s:]+", "<path>", first)
-    first = re.sub(r"[^\w\s:.,<>-]", "?", first)
-    return first[:180]
+def rejected(label, operation, expected=None):
+    try:
+        operation()
+    except ValueError as error:
+        if expected and expected not in str(error):
+            raise AssertionError(f"{label}: wrong rejection category") from error
+        print(f"PASS {label}: {error}", flush=True)
+        return
+    raise AssertionError(f"{label}: verifier accepted invalid input")
 
 
 def main():
@@ -56,15 +59,56 @@ def main():
             flush=True,
         )
         apk.verify_keys(proof)
-        try:
-            apk.verify(proof)
-        except subprocess.CalledProcessError as error:
-            print("APK_HELPER_ORIGINAL_ERROR:", safe_error(error), flush=True)
-            raise
+        apk.verify(proof)
+        hashes = {}
         for package, (_, relative) in apk.PACKAGES.items():
             extracted = proof / "extracted" / package / relative
             assert extracted.is_file() and not extracted.is_symlink()
-            print(package, "verified and extracted; binary sha256:", apk.sha256(extracted))
+            hashes[package] = apk.sha256(extracted)
+            print("PASS", package, "signed APK verified and extracted; binary sha256:", hashes[package])
+
+        original = package_path.read_bytes()
+        altered = bytearray(original)
+        altered[len(altered) // 2] ^= 1
+        package_path.write_bytes(altered)
+        rejected("altered APK signature/integrity", lambda: apk.verify(proof))
+        package_path.write_bytes(original)
+
+        package_path.chmod(0)
+        rejected("unreadable APK", lambda: apk.verify(proof))
+        package_path.chmod(0o600)
+
+        extracted = proof / "extracted" / "musl" / apk.PACKAGES["musl"][1]
+        extracted.unlink()
+        extracted.parent.chmod(0o500)
+        rejected("unwritable extraction destination", lambda: apk.verify(proof))
+        extracted.parent.chmod(0o700)
+
+        identity_path = Path(temp) / "identity.json"
+        identity = {
+            "service": "backend", "filesystemInspected": True,
+            "apkPackages": {
+                package: {"P": package, "V": version, "A": "x86_64", "o": package}
+                for package, (version, _) in apk.PACKAGES.items()
+            },
+            "binaryEvidence": {
+                package: {"sha256": digest} for package, digest in hashes.items()
+            },
+        }
+        identity_path.write_text(json.dumps(identity))
+        apk.attest(Path(temp) / "attested", [identity_path])
+        attested = json.loads(identity_path.read_text())
+        for package, digest in hashes.items():
+            proof_data = attested["packageProof"]["packages"][package]
+            assert proof_data["signatureVerified"] is True
+            assert proof_data["binarySha256"] == digest
+        print("PASS production attest: signatures and installed-binary hashes match")
+
+        identity["binaryEvidence"]["musl"]["sha256"] = "0" * 64
+        identity_path.write_text(json.dumps(identity))
+        rejected("installed-binary hash mismatch", lambda: apk.attest(
+            Path(temp) / "mismatch", [identity_path]
+        ), "final OCI binary differs")
 
 
 if __name__ == "__main__":
