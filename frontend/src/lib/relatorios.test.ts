@@ -263,7 +263,7 @@ describe('UX-008: Módulo Gerencial de Relatórios — Testes Unitários e de Co
     const paramFim = formatarDataFimParaApi(dataFim);
 
     assert.equal(paramInicio, `2026-09-17T00:00:00${OFFSET_PADRAO_SP}`);
-    assert.equal(paramFim, `2026-09-17T23:59:59${OFFSET_PADRAO_SP}`);
+    assert.equal(paramFim, `2026-09-17T23:59:59.999999${OFFSET_PADRAO_SP}`);
     assert.ok(!paramInicio.endsWith('Z'));
     assert.ok(!paramFim.endsWith('Z'));
   });

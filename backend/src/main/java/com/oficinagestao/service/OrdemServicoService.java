@@ -136,6 +136,11 @@ public class OrdemServicoService {
         return toResponseDTO(os);
     }
 
+    private List<OrdemServicoItem> itensCobrados(OrdemServico os) {
+        return os.getStatus() == StatusOrdemServico.CANCELADA ? List.of()
+                : ordemServicoItemRepository.findByOrdemServicoIdComProduto(os.getId());
+    }
+
     @Transactional(readOnly = true)
     public byte[] gerarPdf(Long id) {
         OrdemServico os = ordemServicoRepository.findByIdWithClienteAndMaquina(id)
@@ -143,7 +148,7 @@ public class OrdemServicoService {
         if (os.getCliente() != null && os.getCliente().getEnderecos() != null) {
             os.getCliente().getEnderecos().size(); // força inicialização da coleção
         }
-        List<OrdemServicoItem> itens = ordemServicoItemRepository.findByOrdemServicoIdComProduto(id);
+        List<OrdemServicoItem> itens = itensCobrados(os);
         return pdfService.gerarOrdemServicoPdf(os, itens);
     }
 
@@ -154,7 +159,7 @@ public class OrdemServicoService {
         if (os.getCliente() != null && os.getCliente().getEnderecos() != null) {
             os.getCliente().getEnderecos().size(); // força inicialização da coleção
         }
-        List<OrdemServicoItem> itens = ordemServicoItemRepository.findByOrdemServicoIdComProduto(id);
+        List<OrdemServicoItem> itens = itensCobrados(os);
         return pdfService.gerarDocumentoServicoPdf(os, itens);
     }
 
@@ -165,7 +170,7 @@ public class OrdemServicoService {
         if (os.getCliente() != null && os.getCliente().getEnderecos() != null) {
             os.getCliente().getEnderecos().size(); // força inicialização da coleção
         }
-        List<OrdemServicoItem> itens = ordemServicoItemRepository.findByOrdemServicoIdComProduto(id);
+        List<OrdemServicoItem> itens = itensCobrados(os);
         return pdfService.gerarReciboOsPdf(os, itens);
     }
 
@@ -261,9 +266,15 @@ public class OrdemServicoService {
             os.setDataConclusao(OffsetDateTime.now());
         }
 
+        if (dto.valorDesconto() != null && novoStatus != StatusOrdemServico.CANCELADA) {
+            throw new BusinessException("A alteração do desconto na transição exige cancelamento.");
+        }
         if (novoStatus == StatusOrdemServico.CANCELADA) {
+            os.setValorPecas(BigDecimal.ZERO);
+            if (dto.valorDesconto() != null) os.setValorDesconto(dto.valorDesconto());
+            os.recalcularTotal();
             // P0 — BUG-001: Estorno atômico de peças de volta ao estoque físico
-            List<Object[]> pecasAgrupadas = ordemServicoItemRepository.somarQuantidadePecasPorProduto(os.getId());
+            List<Object[]> pecasAgrupadas = ordemServicoItemRepository.somarQuantidadePecasPorProdutoEPreco(os.getId());
 
             Usuario usuario = usuarioId != null ? usuarioRepository.findById(usuarioId).orElse(null) : null;
 
@@ -276,6 +287,7 @@ public class OrdemServicoService {
 
                 BigDecimal saldoAnterior = produto.getEstoqueAtual() != null ? produto.getEstoqueAtual() : BigDecimal.ZERO;
                 BigDecimal saldoPosterior = saldoAnterior.add(qtdDevolvida);
+                PrecisaoComercial.quantidade(saldoPosterior);
                 produto.setEstoqueAtual(saldoPosterior);
                 produtoRepository.save(produto);
                 notificacaoService.verificarEstoqueProduto(produto);
@@ -286,7 +298,7 @@ public class OrdemServicoService {
                         os,
                         TipoMovimentacaoEstoque.DEVOLUCAO,
                         qtdDevolvida,
-                        produto.getPrecoVenda(),
+                        (BigDecimal) peca[2],
                         saldoAnterior,
                         saldoPosterior,
                         "Estorno por cancelamento da OS " + os.getNumeroOs()
@@ -294,8 +306,6 @@ public class OrdemServicoService {
                 estoqueMovimentacaoRepository.save(mov);
             }
 
-            os.setValorPecas(BigDecimal.ZERO);
-            os.recalcularTotal();
         }
 
         if (dto.observacoes() != null && !dto.observacoes().isBlank()) {

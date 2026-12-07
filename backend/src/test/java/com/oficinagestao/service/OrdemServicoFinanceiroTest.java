@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * Casos obrigatórios da Fase 6.3.5:
  * <ol>
  *   <li>Cálculo do total da OS (mão-de-obra + peças − desconto)</li>
- *   <li>Desconto maior que subtotal → total nunca negativo (piso em zero)</li>
+ *   <li>Desconto maior que subtotal → operação rejeitada</li>
  *   <li>Composição de OS com múltiplos itens de peças</li>
  *   <li>Estoque: escala 3 casas decimais para quantidades</li>
  *   <li>Arredondamento HALF_UP na fórmula de margem de lucro</li>
@@ -66,35 +66,25 @@ class OrdemServicoFinanceiroTest {
     }
 
     // =========================================================================
-    // Caso 2 — Desconto maior que subtotal → total deve ser R$ 0,00 (nunca negativo)
+    // Caso 2 — Desconto maior que subtotal → operação deve ser rejeitada
     // =========================================================================
 
-    @ParameterizedTest(name = "[2] subtotal={0}+{1}={2}, desconto={3} → piso=0")
+    @ParameterizedTest(name = "[2] subtotal={0}+{1}={2}, desconto={3} → rejeitado")
     @CsvSource({
             "100.00, 50.00,  150.00, 200.00",   // desconto 200 > subtotal 150
             "0.00,   0.00,   0.00,   100.00",   // tudo zero, desconto 100
             "50.00,  0.00,   50.00,  50.01",    // desconto um centavo acima do subtotal
             "1.00,   1.00,   2.00,   999.99",   // desconto absurdo
     })
-    @DisplayName("Caso 2 — Desconto > subtotal: total nunca é negativo (piso = R$ 0,00)")
-    void caso2_totalNuncaNegativo(String maoObra, String pecas, String subtotal, String desconto) {
+    @DisplayName("Caso 2 — Desconto > subtotal: rejeita desconto acima do subtotal")
+    void caso2_rejeitaDescontoAcimaDoSubtotal(String maoObra, String pecas, String subtotal, String desconto) {
         OrdemServico os = new OrdemServico();
         os.setValorMaoObra(new BigDecimal(maoObra));
         os.setValorPecas(new BigDecimal(pecas));
         os.setValorDesconto(new BigDecimal(desconto));
 
-        os.recalcularTotal();
+        assertThrows(com.oficinagestao.exception.BusinessException.class, os::recalcularTotal);
 
-        assertTrue(
-                os.getValorTotal().compareTo(BigDecimal.ZERO) >= 0,
-                "Total ficou negativo! total=" + os.getValorTotal()
-                        + " subtotal=" + subtotal + " desconto=" + desconto
-        );
-        assertEquals(
-                BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
-                os.getValorTotal().setScale(2, RoundingMode.HALF_UP),
-                "Total deveria ser R$ 0,00 quando desconto > subtotal"
-        );
     }
 
     // =========================================================================

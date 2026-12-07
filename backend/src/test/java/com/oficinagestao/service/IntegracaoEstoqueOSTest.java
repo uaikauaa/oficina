@@ -179,8 +179,8 @@ class IntegracaoEstoqueOSTest {
 
         // 11. Cancelar OS (deve devolver peças, gerar DEVOLUCAO e atualizar estoque)
         when(ordemServicoRepository.findByIdWithLock(500L)).thenReturn(Optional.of(os));
-        when(ordemServicoItemRepository.somarQuantidadePecasPorProduto(500L))
-                .thenReturn(List.<Object[]>of(new Object[]{100L, new BigDecimal("3.000")}));
+        when(ordemServicoItemRepository.somarQuantidadePecasPorProdutoEPreco(500L))
+                .thenReturn(List.<Object[]>of(new Object[]{100L, new BigDecimal("3.000"), new BigDecimal("60.00")}));
         when(ordemServicoRepository.save(any(OrdemServico.class))).thenAnswer(i -> i.getArgument(0));
 
         OrdemServicoStatusDTO cancelamentoDTO = new OrdemServicoStatusDTO(

@@ -149,7 +149,7 @@ public class OrdemServico {
 
     /**
      * Recalcula o valor total da OS garantindo que nunca fique negativo.
-     * Total = max(0, valorMaoObra + valorPecas - valorDesconto)
+     * Total = valorMaoObra + valorPecas - valorDesconto, com desconto limitado ao subtotal
      */
     public void recalcularTotal() {
         BigDecimal maoObra = this.valorMaoObra != null ? this.valorMaoObra : BigDecimal.ZERO;
@@ -161,11 +161,17 @@ public class OrdemServico {
         validarCentavos(desconto, "desconto");
 
         BigDecimal subtotal = maoObra.add(pecas);
-        BigDecimal totalCalculado = subtotal.subtract(desconto);
-        this.valorTotal = totalCalculado.max(BigDecimal.ZERO);
+        if (desconto.signum() < 0 || desconto.compareTo(subtotal) > 0) {
+            throw new BusinessException("Informe um desconto entre zero e o novo subtotal de " + subtotal.toPlainString() + ".");
+        }
+        this.valorTotal = subtotal.subtract(desconto);
+        validarCentavos(this.valorTotal, "total");
     }
 
     private static void validarCentavos(BigDecimal valor, String campo) {
+        if (valor.abs().compareTo(new BigDecimal("9999999999.99")) > 0) {
+            throw new BusinessException("O valor de " + campo + " excede o limite monetário da OS.");
+        }
         if (valor.stripTrailingZeros().scale() > 2) {
             throw new BusinessException("O valor de " + campo + " deve ser informado em centavos (até duas casas decimais).");
         }

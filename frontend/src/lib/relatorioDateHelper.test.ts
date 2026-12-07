@@ -40,8 +40,16 @@ describe('UX-008: Relatório Date Helper — Testes Unitários de Presets e Fuso
 
     it('deve anexar o offset -03:00 em vez do sufixo rígido Z para fim de dia', () => {
       const apiFim = formatarDataFimParaApi('2026-09-17');
-      assert.equal(apiFim, `2026-09-17T23:59:59${OFFSET_PADRAO_SP}`);
+      assert.equal(apiFim, `2026-09-17T23:59:59.999999${OFFSET_PADRAO_SP}`);
       assert.ok(!apiFim.endsWith('Z'), 'Não deve terminar com Z');
+    });
+
+    it('inclui o último microssegundo e separa períodos consecutivos', () => {
+      const fim = formatarDataFimParaApi('2026-12-31');
+      assert.equal(fim, '2026-12-31T23:59:59.999999-03:00');
+      assert.equal(Date.parse(fim) + 1, Date.parse(formatarDataInicioParaApi('2027-01-01')));
+      assert.equal(formatarDataInicioParaApi('2018-11-04'), '2018-11-04T01:00:00-02:00');
+      assert.equal(formatarDataFimParaApi('2018-11-04'), '2018-11-04T23:59:59.999999-02:00');
     });
 
     it('deve retornar string vazia quando entrada for vazia ou nula', () => {
@@ -113,4 +121,9 @@ describe('UX-008: Relatório Date Helper — Testes Unitários de Presets e Fuso
       assert.equal(identificarPresetAtivo('', '', dataRef), 'limpo');
     });
   });
+});
+
+it('inclui a hora repetida ao terminar o horário de verão', () => {
+  assert.equal(formatarDataFimParaApi('2019-02-16'), '2019-02-16T23:59:59.999999-03:00');
+  assert.equal(formatarDataInicioParaApi('2019-02-17'), '2019-02-17T00:00:00-03:00');
 });

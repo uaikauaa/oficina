@@ -265,6 +265,10 @@ public class ProdutoService {
 
     public Produto toEntity(ProdutoCreateDTO dto, Categoria categoria, Fornecedor fornecedor) {
         if (dto == null) return null;
+        PrecisaoComercial.quantidade(dto.estoqueMinimo());
+        PrecisaoComercial.quantidade(dto.estoqueInicial());
+        PrecisaoComercial.monetario(dto.precoCusto());
+        PrecisaoComercial.monetario(dto.precoVenda());
         Produto p = new Produto();
         p.setLinkCompra(dto.linkCompra() != null && !dto.linkCompra().isBlank() ? dto.linkCompra().trim() : null);
         p.setNome(dto.nome().trim());
@@ -286,6 +290,9 @@ public class ProdutoService {
 
     public void updateEntity(Produto p, ProdutoUpdateDTO dto, Categoria categoria, Fornecedor fornecedor) {
         if (p == null || dto == null) return;
+        PrecisaoComercial.quantidade(dto.estoqueMinimo());
+        PrecisaoComercial.monetario(dto.precoCusto());
+        PrecisaoComercial.monetario(dto.precoVenda());
         // Código do produto é preservado e não alterado na edição
         p.setLinkCompra(dto.linkCompra() != null && !dto.linkCompra().isBlank() ? dto.linkCompra().trim() : null);
         p.setNome(dto.nome().trim());
