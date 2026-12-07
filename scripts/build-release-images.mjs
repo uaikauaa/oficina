@@ -14,6 +14,8 @@ assert.match(sha, /^[a-f0-9]{40}$/);
 assert.equal(run('git', ['status', '--porcelain', '--untracked-files=no']).trim(), '', 'Commit tracked changes before a release build');
 const epoch = run('git', ['show', '-s', '--format=%ct', sha]).trim();
 const inputs = JSON.parse(readFileSync(path.join(root, 'scripts/release-build-inputs.json'), 'utf8'));
+const migrationsOnly = process.argv.includes('--migrations-only');
+assert.ok(!migrationsOnly || !process.argv.includes('--verify-reproducible'), 'Consumer builds only one migration image');
 const keyFile = process.env.OFICINA_ACTIONS_KEY_FILE;
 assert.ok(keyFile && path.isAbsolute(keyFile), 'Supply an absolute, non-versioned OFICINA_ACTIONS_KEY_FILE (32 random bytes, base64)');
 const key = readFileSync(keyFile, 'utf8').trim();
@@ -33,7 +35,7 @@ try {
   run('docker', ['buildx', 'create', '--name', builder, '--driver', 'docker-container', '--driver-opt', 'image=' + inputs.buildkit]);
   builderCreated = true;
   const result = { sourceSha: sha, sourceDateEpoch: Number(epoch), inputs, reproduced: process.argv.includes('--verify-reproducible'), images: {}, published: false };
-  for (const service of ['backend', 'frontend', 'migrations']) {
+  for (const service of migrationsOnly ? ['migrations'] : ['backend', 'frontend', 'migrations']) {
     const context = service === 'migrations' ? 'backend' : service;
     const dockerfileName = service === 'migrations' ? 'Dockerfile.migrations' : 'Dockerfile';
     const dockerfile = readFileSync(path.join(workspace, context, dockerfileName), 'utf8');
