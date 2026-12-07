@@ -34,7 +34,7 @@ jobs:
         with:
           node-version: '22'
       - name: Validar politica de artefatos e identidade OCI
-        run: node --test scripts/ci/artifact-policy.test.mjs scripts/ci/verify-migrations-rebuild.test.mjs
+        run: node --test scripts/ci/artifact-policy.test.mjs scripts/ci/summarize-artifacts.test.mjs scripts/ci/verify-migrations-rebuild.test.mjs
       - name: Instalar Trivy 0.74.0 com checksum verificado
         run: |
           set -euo pipefail
@@ -319,6 +319,7 @@ jobs:
         run: npx playwright test --project=chromium
       - name: Resumir falha sem publicar trace
         if: failure()
+        working-directory: ${{ github.workspace }}
         env:
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           JOB_STATUS: ${{ job.status }}
