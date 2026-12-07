@@ -31,6 +31,8 @@ def rejected(label, operation, expected=None):
 def main():
     if os.name != "posix" or not Path("/proc/self/status").exists():
         raise RuntimeError("real APK integration requires Linux")
+    if os.geteuid() == 0:
+        raise RuntimeError("real APK integration requires a non-root runner")
     subprocess.run(
         ["docker", "pull", "--platform", "linux/amd64", apk.HELPER],
         check=True, capture_output=True, text=True, timeout=120,
@@ -73,6 +75,14 @@ def main():
         package_path.write_bytes(altered)
         rejected("altered APK signature/integrity", lambda: apk.verify(proof))
         package_path.write_bytes(original)
+
+        wrong_keys = proof / "wrong-keys"
+        wrong_keys.mkdir(mode=0o700)
+        (wrong_keys / next(iter(apk.KEYS))).write_text("invalid public key\n")
+        rejected("invalid Alpine trust key", lambda: apk.helper(
+            proof, "apk", "--keys-dir", "/proof/wrong-keys", "verify",
+            "/proof/musl-1.2.6-r3.apk"
+        ))
 
         package_path.chmod(0)
         rejected("unreadable APK", lambda: apk.verify(proof))
