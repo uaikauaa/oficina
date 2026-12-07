@@ -39,6 +39,10 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: python3 -m unittest scripts/ci/test_scout_security.py -v
+      - name: Testar autenticacao APK real no Docker sem privilegios
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 scripts/ci/test_scout_apk_runtime.py
       - name: Instalar Trivy 0.74.0 com checksum verificado
         run: |
           set -euo pipefail
