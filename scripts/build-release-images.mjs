@@ -42,6 +42,13 @@ try {
     const bases = service === 'backend' ? [inputs.maven, inputs.java]
       : service === 'migrations' ? [inputs.maven, inputs.migrationJava] : [inputs.node];
     for (const base of bases) assert.ok(dockerfile.includes(base), 'Dockerfile/lock mismatch');
+    if (service === 'migrations') {
+      assert.match(inputs.ubuntuSnapshot, /^\d{8}T\d{6}Z$/);
+      assert.ok(dockerfile.includes(`Snapshot: ${inputs.ubuntuSnapshot}`), 'Ubuntu snapshot/lock mismatch');
+      for (const [name, version] of Object.entries(inputs.migrationPackages)) {
+        assert.ok(dockerfile.includes(`'${name}=${version}'`), `${name} version/lock mismatch`);
+      }
+    }
     const digests = [];
     for (let iteration = 1; iteration <= (result.reproduced ? 2 : 1); iteration++) {
       const target = path.join(output, `${service}-${iteration}.oci.tar`);

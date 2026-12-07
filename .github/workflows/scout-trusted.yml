@@ -80,8 +80,18 @@ jobs:
           set -euo pipefail
           for service in backend frontend migrations; do
             python3 scripts/ci/scout-oci.py "$RUNNER_TEMP/scout-input" "$service" "$RUNNER_TEMP/scout-input/$service.oci.tar" "$RUNNER_TEMP/scout-input/oci-$service" > "$RUNNER_TEMP/scout-input/identity-$service.json"
+            python3 scripts/ci/scout-filesystem.py "$RUNNER_TEMP/scout-input/oci-$service" "$RUNNER_TEMP/scout-input/identity-$service.json"
             rm -f "$RUNNER_TEMP/scout-input/$service.oci.tar"
           done
+      - name: Autenticar APKs oficiais e comparar binarios Alpine sem executar OCI
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+          umask 077
+          python3 scripts/ci/scout-apk.py "$RUNNER_TEMP/scout-input/official-apks" \
+            "$RUNNER_TEMP/scout-input/identity-backend.json" \
+            "$RUNNER_TEMP/scout-input/identity-frontend.json"
+          rm -rf "$RUNNER_TEMP/scout-input/official-apks"
       - name: Escanear apenas dados OCI validados com PAT limitado
         env:
           DOCKER_SCOUT_HUB_USER: ${{ vars.DOCKER_SCOUT_HUB_USER }}
