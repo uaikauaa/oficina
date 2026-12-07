@@ -44,7 +44,7 @@ def link_target(path, target, hard=False):
             parts.pop()
         else:
             parts.append(part)
-    return "/".join(parts)
+    return "/".join(parts) if hard else target
 
 
 def file_entry(stream, member, path):
@@ -91,15 +91,24 @@ def resolve_path(filesystem, path):
     current = []
     hops = 0
     while remaining:
-        current.append(remaining.pop(0))
+        part = remaining.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not current:
+                fail("OCI link escapes image root")
+            current.pop()
+            continue
+        current.append(part)
         candidate = "/".join(current)
         entry = filesystem.get(candidate)
         if entry is not None and entry["kind"] == "sym":
             hops += 1
             if hops > MAX_LINKS:
                 fail("OCI link cycle or resolution limit exceeded")
-            remaining = (entry["target"].split("/") if entry["target"] else []) + remaining
-            current = []
+            target = entry["target"]
+            remaining = target.split("/") + remaining
+            current = [] if target.startswith("/") else current[:-1]
         elif entry is None and not any(name.startswith(candidate + "/") for name in filesystem):
             fail("OCI link target is missing")
         elif entry is not None and entry["kind"] != "dir" and remaining:

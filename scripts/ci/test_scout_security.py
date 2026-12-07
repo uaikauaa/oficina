@@ -57,6 +57,25 @@ DB = (b"P:musl\nV:1.2.6-r3\nA:x86_64\no:musl\nF:lib\nR:ld-musl-x86_64.so.1\n\n"
 
 
 class FilesystemTest(unittest.TestCase):
+    def test_parent_component_after_intermediate_symlink(self):
+        with tempfile.TemporaryDirectory() as temp:
+            p = Path(temp) / "links.tar.gz"
+            p.write_bytes(layer([
+                ("a", "dir", None), ("b/inner", "dir", None),
+                ("a/tool", "file", b"wrong"), ("b/tool", "file", b"correct"),
+                ("a/link", "sym", "../b/inner"),
+                ("alias", "sym", "a/link/../tool"),
+                ("a/root", "sym", "/"),
+                ("escape", "sym", "a/root/../tool"),
+            ]))
+            fs = {}
+            filesystem.read_layer(p, True, fs)
+            path, entry = filesystem.resolve_path(fs, "alias")
+            self.assertEqual(path, "b/tool")
+            self.assertEqual(entry["sha256"], hashlib.sha256(b"correct").hexdigest())
+            with self.assertRaises(ValueError):
+                filesystem.resolve_path(fs, "escape")
+
     def test_directory_replaced_by_link_or_file_removes_old_descendants(self):
         original = layer([("opt/tool", "dir", None),
                           ("opt/tool/old", "file", b"stale")])
@@ -172,7 +191,7 @@ class FilesystemTest(unittest.TestCase):
                 filesystem.safe_path(path)
         with self.assertRaises(ValueError):
             filesystem.link_target("bin/alias", "../../../escape")
-        self.assertEqual(filesystem.link_target("bin/alias", "../lib/tool"), "lib/tool")
+        self.assertEqual(filesystem.link_target("bin/alias", "../lib/tool"), "../lib/tool")
 
     def test_ordered_layers_whiteouts_links_and_alt_cli(self):
         first = layer([
@@ -197,7 +216,7 @@ class FilesystemTest(unittest.TestCase):
             (p / "two").write_bytes(second)
             filesystem.read_layer(p / "one", True, fs)
             self.assertTrue(fs["bin/renamed-cli"]["recoverMarker"])
-            self.assertEqual(fs["usr/bin/sqlite3"]["target"], "bin/renamed-cli")
+            self.assertEqual(fs["usr/bin/sqlite3"]["target"], "../../bin/renamed-cli")
             filesystem.read_layer(p / "two", True, fs)
             self.assertNotIn("bin/renamed-cli", fs)
             self.assertNotIn("usr/bin/sqlite3", fs)
