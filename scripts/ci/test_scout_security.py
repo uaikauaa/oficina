@@ -160,6 +160,19 @@ class ApkProofTest(unittest.TestCase):
 
 
 class DispositionTest(unittest.TestCase):
+    def test_alpine_sbom_requires_matching_signed_package_identity(self):
+        identity = {"apkPackages": {
+            "musl": {"V": "1.2.6-r3", "o": "musl"},
+            "busybox": {"V": "1.37.0-r32", "o": "busybox"},
+        }}
+        packages = [{"type": "apk", "name": name, "version": record["V"],
+                     "purl": f"pkg:apk/alpine/{name}@{record['V']}?arch=x86_64&os_name=alpine&os_version=3.24"}
+                    for name, record in identity["apkPackages"].items()]
+        report.check_alpine_sbom("backend", identity, packages)
+        packages[0]["purl"] = packages[0]["purl"].replace("arch=x86_64", "arch=aarch64")
+        with self.assertRaises(SystemExit):
+            report.check_alpine_sbom("backend", identity, packages)
+
     def test_sqlite_not_affected_rejected_when_cli_or_package_present(self):
         finding = {
             "service": "backend", "cve": "CVE-2026-119586", "purl": "pkg:apk/alpine/sqlite@1",

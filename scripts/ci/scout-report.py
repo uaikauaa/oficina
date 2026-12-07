@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import re
 import sys
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 SERVICES = ("backend", "frontend", "migrations")
 SEVERITIES = {"CRITICAL", "HIGH", "MEDIUM", "LOW", "UNSPECIFIED"}
@@ -25,6 +25,22 @@ def fail(message):
 
 def load(path):
     return json.loads(Path(path).read_text())
+
+
+def check_alpine_sbom(service, identity, packages):
+    for name in ("musl", "busybox"):
+        installed = identity["apkPackages"][name]
+        matches = [p for p in packages if p.get("type") == "apk" and p.get("name") == name]
+        if len(matches) != 1 or installed is None or installed.get("o") != name:
+            fail(f"{service}: {name} APK origin or Scout inventory mismatch")
+        package = matches[0]
+        prefix = f"pkg:apk/alpine/{name}@{installed['V']}?"
+        if package.get("version") != installed["V"] or not package["purl"].startswith(prefix):
+            fail(f"{service}: {name} PURL/version differs from APK database")
+        qualifiers = parse_qs(package["purl"][len(prefix):], strict_parsing=True)
+        if any(qualifiers.get(key) != [expected] for key, expected in
+               (("arch", "x86_64"), ("os_name", "alpine"), ("os_version", "3.24"))):
+            fail(f"{service}: {name} PURL distribution/architecture mismatch")
 
 
 def collect(root, context, transfer):
@@ -66,6 +82,8 @@ def collect(root, context, transfer):
                 fail("migrations: OS inventory missing")
         elif not any(p.get("type") == "apk" and p.get("name") == "musl" for p in packages):
             fail(f"{service}: Alpine inventory missing")
+        if service != "migrations":
+            check_alpine_sbom(service, identity, packages)
         package_by_purl = {p.get("purl"): p for p in packages if isinstance(p, dict) and p.get("purl")}
         if len(package_by_purl) != len(packages):
             fail(f"{service}: duplicate package PURL")

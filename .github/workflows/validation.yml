@@ -35,6 +35,10 @@ jobs:
           node-version: '22'
       - name: Validar politica de artefatos e identidade OCI
         run: node --test scripts/ci/artifact-policy.test.mjs scripts/ci/summarize-artifacts.test.mjs scripts/ci/verify-migrations-rebuild.test.mjs
+      - name: Testar inspecao estatica OCI e autenticacao de pacotes
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -m unittest scripts/ci/test_scout_security.py -v
       - name: Instalar Trivy 0.74.0 com checksum verificado
         run: |
           set -euo pipefail
