@@ -39,6 +39,21 @@ def collect(root, context, transfer):
             fail(f"{service}: OCI identity mismatch")
         if not isinstance(identity.get("sqliteCliPaths"), list):
             fail(f"{service}: final filesystem inspection missing")
+        if identity.get("filesystemInspected") is not True:
+            fail(f"{service}: expanded final filesystem inspection missing")
+        if service != "migrations":
+            proof = identity.get("packageProof", {}).get("packages", {})
+            for name in ("musl", "busybox"):
+                expected = identity.get("binaryEvidence", {}).get(name, {}).get("sha256")
+                item_proof = proof.get(name, {})
+                if (identity.get("alpineRelease", "")[:5] != "3.24."
+                        or identity.get("architecture") != "x86_64"
+                        or not re.fullmatch(r"[a-f0-9]{64}", expected or "")
+                        or item_proof.get("binarySha256") != expected
+                        or item_proof.get("signatureVerified") is not True):
+                    fail(f"{service}: signed {name} binary proof missing")
+            if not isinstance(identity.get("sqliteCliCandidates"), list):
+                fail(f"{service}: SQLite CLI inspection missing")
         if sbom.get("source", {}).get("image", {}).get("digest") != identity["manifestDigest"] or sbom["source"]["image"].get("manifest", {}).get("config", {}).get("digest") != identity["configDigest"]:
             fail(f"{service}: Scout SBOM identity mismatch")
         packages = sbom.get("artifacts")
@@ -78,7 +93,7 @@ def collect(root, context, transfer):
                 fail(f"{service}: affected package absent from inventory")
             for purl in purls:
                 package = package_by_purl[purl]
-                finding = {"service": service, "cve": cve, "purl": purl, "packageName": package.get("name"), "installedVersion": package.get("version"), "severity": severity, "fixedVersion": rule.get("properties", {}).get("fixed_version"), "manifestDigest": identity["manifestDigest"], "configDigest": identity["configDigest"], "sqliteCliPaths": identity["sqliteCliPaths"]}
+                finding = {"service": service, "cve": cve, "purl": purl, "packageName": package.get("name"), "installedVersion": package.get("version"), "severity": severity, "fixedVersion": rule.get("properties", {}).get("fixed_version"), "manifestDigest": identity["manifestDigest"], "configDigest": identity["configDigest"], "sqliteCliPaths": identity["sqliteCliPaths"], "sqliteCliCandidates": identity.get("sqliteCliCandidates", []), "sqlitePackageInstalled": identity.get("apkPackages", {}).get("sqlite") is not None}
                 findings.append(finding)
                 if severity in {"HIGH", "CRITICAL", "UNSPECIFIED"}:
                     key = (service, cve, purl)
@@ -117,8 +132,10 @@ def review(flagged, context, transfer, event):
             fail("disposition digest mismatch")
         if item.get("packageName") != finding["packageName"] or item.get("installedVersion") != finding["installedVersion"]:
             fail("disposition package/version mismatch")
-        if item["cve"] == "CVE-2026-119586" and item.get("status") == "NOT_AFFECTED" and finding["sqliteCliPaths"]:
-            fail("SQLite CLI present; NOT_AFFECTED disposition cannot use CLI absence")
+        if (item["cve"] == "CVE-2026-119586" and item.get("status") == "NOT_AFFECTED"
+                and (finding["sqliteCliPaths"] or finding["sqliteCliCandidates"]
+                     or finding["sqlitePackageInstalled"])):
+            fail("SQLite CLI/package present; NOT_AFFECTED cannot use CLI absence")
         if item.get("status") not in ("FIXED", "NOT_AFFECTED") or len(item.get("reason", "")) < 20:
             fail("disposition status/reason invalid")
         url = urlparse(item.get("supplierAdvisory", ""))
