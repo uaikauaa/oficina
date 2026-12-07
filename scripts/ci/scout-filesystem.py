@@ -12,6 +12,7 @@ import tarfile
 MAX_MEMBERS = 300_000
 MAX_FILE = 700_000_000
 MAX_DB = 12_000_000
+MAX_LINKS = 40
 CHUNK = 1024 * 1024
 WATCHED = {"lib/apk/db/installed", "etc/alpine-release"}
 PACKAGES = ("musl", "busybox", "busybox-extras", "busybox-extras-openrc", "openrc", "sqlite", "sqlite-libs")
@@ -69,14 +70,48 @@ def file_entry(stream, member, path):
             saved.extend(block)
     return {
         "kind": "file", "sha256": digest.hexdigest(), "size": member.size,
-        "mode": member.mode, "recoverMarker": marker,
+        "mode": member.mode, "uid": member.uid, "gid": member.gid,
+        "recoverMarker": marker,
         "content": bytes(saved) if saved is not None else None,
     }
+
+
+def validate_hierarchy(filesystem):
+    for path in filesystem:
+        parts = path.split("/")
+        for depth in range(1, len(parts)):
+            parent = filesystem.get("/".join(parts[:depth]))
+            if parent is not None and parent["kind"] != "dir":
+                fail("OCI path has non-directory ancestor")
+
+
+def resolve_path(filesystem, path):
+    """Resolve symlinks at every component, inside the image only."""
+    remaining = safe_path(path).split("/")
+    current = []
+    hops = 0
+    while remaining:
+        current.append(remaining.pop(0))
+        candidate = "/".join(current)
+        entry = filesystem.get(candidate)
+        if entry is not None and entry["kind"] == "sym":
+            hops += 1
+            if hops > MAX_LINKS:
+                fail("OCI link cycle or resolution limit exceeded")
+            remaining = (entry["target"].split("/") if entry["target"] else []) + remaining
+            current = []
+        elif entry is None and not any(name.startswith(candidate + "/") for name in filesystem):
+            fail("OCI link target is missing")
+        elif entry is not None and entry["kind"] != "dir" and remaining:
+            fail("OCI link path crosses non-directory")
+    result = "/".join(current)
+    return result, filesystem.get(result, {"kind": "dir", "implicit": True})
 
 
 def read_layer(blob, compressed, filesystem):
     additions = {}
     whiteouts = []
+    whiteout_paths = set()
     count = 0
     mode = "r:gz" if compressed else "r:"
     with tarfile.open(blob, mode=mode) as archive:
@@ -85,15 +120,27 @@ def read_layer(blob, compressed, filesystem):
             if count > MAX_MEMBERS:
                 fail("too many OCI layer members")
             path = safe_path(member.name)
+            if any(key.startswith("GNU.sparse") for key in member.pax_headers):
+                fail("OCI sparse file is unsupported")
             parent, base = posixpath.split(path)
             if base == ".wh..wh..opq":
                 if not parent:
                     fail("opaque root is unsupported")
+                if not member.isfile() or member.size != 0 or member.linkname:
+                    fail("OCI opaque whiteout must be an empty regular file")
+                if path in whiteout_paths:
+                    fail("duplicate OCI whiteout")
+                whiteout_paths.add(path)
                 whiteouts.append(("opaque", parent))
                 continue
             if base.startswith(".wh."):
-                if base == ".wh.":
+                if base[4:] in ("", ".", ".."):
                     fail("empty OCI whiteout target")
+                if not member.isfile() or member.size != 0 or member.linkname:
+                    fail("OCI whiteout must be an empty regular file")
+                if path in whiteout_paths:
+                    fail("duplicate OCI whiteout")
+                whiteout_paths.add(path)
                 whiteouts.append(("remove", posixpath.join(parent, base[4:])))
                 continue
             if path in additions:
@@ -101,32 +148,69 @@ def read_layer(blob, compressed, filesystem):
             if member.isfile():
                 entry = file_entry(archive.extractfile(member), member, path)
             elif member.isdir():
-                entry = {"kind": "dir", "mode": member.mode}
+                entry = {"kind": "dir", "mode": member.mode,
+                         "uid": member.uid, "gid": member.gid}
             elif member.issym() or member.islnk():
+                if member.islnk() and member.size != 0:
+                    fail("OCI hard link has content")
                 entry = {"kind": "hard" if member.islnk() else "sym",
                          "target": link_target(path, member.linkname, member.islnk()),
-                         "mode": member.mode}
+                         "mode": member.mode, "uid": member.uid, "gid": member.gid}
             else:
                 fail("OCI special file is forbidden")
             additions[path] = entry
+    # Evaluate removals against lower paths once. Whiteouts never hide same-layer additions.
+    removed = {target for kind, target in whiteouts if kind == "remove"}
+    opaque = {target for kind, target in whiteouts if kind == "opaque"}
+    replaced = {path for path, entry in additions.items() if entry["kind"] != "dir"}
+
+    def hidden(path):
+        parts = path.split("/")
+        for depth in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:depth])
+            if prefix in removed:
+                return True
+            if depth < len(parts) and (prefix in opaque or prefix in replaced):
+                return True
+        return False
+
+    result = {path: entry for path, entry in filesystem.items() if not hidden(path)}
+    result.update(additions)
+    validate_hierarchy(result)
     for kind, target in whiteouts:
-        if kind == "opaque":
-            for path in list(filesystem):
-                if path.startswith(target + "/"):
-                    del filesystem[path]
-        else:
-            for path in list(filesystem):
-                if path == target or path.startswith(target + "/"):
-                    del filesystem[path]
-    # A hard link captures the target at this layer, before future layers can replace it.
-    for path, entry in additions.items():
+        parent = target if kind == "opaque" else posixpath.dirname(target)
+        if parent:
+            try:
+                effective, entry = resolve_path(result, parent)
+            except ValueError as error:
+                if str(error) != "OCI link target is missing" or not any(
+                        name.startswith(parent + "/") for name in filesystem):
+                    raise
+            else:
+                if effective != parent or entry["kind"] != "dir":
+                    fail("OCI whiteout parent is not a directory")
+
+    def resolve_hard(path, seen):
+        if path in seen or len(seen) > MAX_LINKS:
+            fail("OCI hard link cycle or resolution limit exceeded")
+        entry = result.get(path)
+        if entry is None:
+            fail("OCI hard link target is missing")
         if entry["kind"] == "hard":
-            target = entry["target"]
-            source = additions.get(target, filesystem.get(target))
-            if source is None or source["kind"] != "file":
-                fail("unresolved OCI hard link")
-            additions[path] = {**source, "mode": entry["mode"]}
-    filesystem.update(additions)
+            source = resolve_hard(entry["target"], seen | {path})
+            if any(entry[key] != source[key] for key in ("mode", "uid", "gid")):
+                fail("OCI hard link metadata differs from target")
+            result[path] = source.copy()
+            return result[path]
+        if entry["kind"] != "file":
+            fail("OCI hard link target is not a regular file")
+        return entry
+
+    for path, entry in list(result.items()):
+        if entry["kind"] == "hard":
+            resolve_hard(path, set())
+    filesystem.clear()
+    filesystem.update(result)
     return count
 
 
@@ -186,30 +270,47 @@ def inspect(root, identity):
                             media.endswith("+gzip"), filesystem)
         if count > MAX_MEMBERS:
             fail("too many OCI filesystem members")
+    filesystem_hash = hashlib.sha256(json.dumps({
+        path: {key: value for key, value in entry.items() if key != "content"}
+        for path, entry in sorted(filesystem.items())
+    }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if identity["service"] == "migrations":
-        return {"filesystemInspected": True, "filesystemMemberCount": len(filesystem)}
-    release = filesystem.get("etc/alpine-release")
+        return {"filesystemInspected": True, "filesystemMemberCount": len(filesystem),
+                "filesystemSha256": filesystem_hash}
+    _, release = resolve_path(filesystem, "etc/alpine-release")
     if release is None or release["kind"] != "file" or release["content"] is None:
         fail("Alpine release marker missing")
     version = release["content"].decode("ascii", "strict").strip()
     if not version.startswith("3.24."):
         fail("unexpected Alpine release")
-    record = filesystem.get("lib/apk/db/installed")
+    _, record = resolve_path(filesystem, "lib/apk/db/installed")
     if record is None or record["kind"] != "file":
         fail("APK database absent from final filesystem")
     packages, owners = apk_database(record["content"])
     watched = {}
     for name, path in BINARIES.items():
-        item = filesystem.get(path)
-        if item is None or item["kind"] != "file" or owners.get(path) != name:
+        effective, item = resolve_path(filesystem, path)
+        if item["kind"] != "file" or owners.get(path) != name:
             fail("critical Alpine binary missing or not owned by expected APK")
-        watched[name] = {"path": path, "sha256": item["sha256"], "owner": name}
+        watched[name] = {"path": path, "effectivePath": effective,
+                         "sha256": item["sha256"], "owner": name}
     candidates = []
+    dangling = 0
     for path, item in filesystem.items():
-        if item["kind"] == "file" and (posixpath.basename(path) == "sqlite3"
-                                       or (item["mode"] & 0o111 and item["recoverMarker"])):
+        name = posixpath.basename(path)
+        if item["kind"] == "sym":
+            try:
+                resolve_path(filesystem, path)
+            except ValueError as error:
+                if str(error) != "OCI link target is missing":
+                    raise
+                dangling += 1
+        if item["kind"] == "file" and (name in ("sqlite3", "sqlite")
+                                       or (item["mode"] & 0o111 and item["recoverMarker"])
+                                       or (owners.get(path) == "sqlite" and item["mode"] & 0o111)):
             candidates.append(path)
-        elif item["kind"] == "sym" and posixpath.basename(path) == "sqlite3":
+        elif item["kind"] == "sym" and (name in ("sqlite3", "sqlite")
+                                         or owners.get(path) == "sqlite"):
             candidates.append(path)
     if len(candidates) > 20:
         fail("too many SQLite CLI candidates")
@@ -221,7 +322,10 @@ def inspect(root, identity):
                          token.split("=")[0] for token in fields.get("D", "").split()))
     return {
         "filesystemInspected": True,
+        "sqliteInspectionComplete": True,
         "filesystemMemberCount": len(filesystem),
+        "filesystemSha256": filesystem_hash,
+        "danglingLinkCount": dangling,
         "alpineRelease": version, "architecture": "x86_64",
         "apkDatabaseSha256": record["sha256"],
         "apkPackages": {name: ({key: packages[name].get(key) for key in ("P", "V", "A", "o")}

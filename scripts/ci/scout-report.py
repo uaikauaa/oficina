@@ -15,7 +15,13 @@ CVE = re.compile(r"^CVE-\d{4}-\d+$")
 SHA = re.compile(r"^[a-f0-9]{64}$")
 KNOWN_ADVISORIES = {
     "CVE-2026-107891": "https://github.com/alpinelinux/aports/blob/3.24-stable/main/musl/APKBUILD",
+    "CVE-2026-140044": "https://github.com/alpinelinux/aports/blob/3.24-stable/main/busybox/APKBUILD",
     "CVE-2026-119586": "https://www.sqlite.org/cves.html",
+}
+PROTECTED_FINDINGS = {
+    "CVE-2026-107891": "musl",
+    "CVE-2026-140044": "busybox",
+    "CVE-2026-119586": "sqlite",
 }
 
 
@@ -41,6 +47,61 @@ def check_alpine_sbom(service, identity, packages):
         if any(qualifiers.get(key) != [expected] for key, expected in
                (("arch", "x86_64"), ("os_name", "alpine"), ("os_version", "3.24"))):
             fail(f"{service}: {name} PURL distribution/architecture mismatch")
+
+
+def protected_evidence(finding, identity, context):
+    """Hash the inspected claim, not a user-supplied evidence filename or digest."""
+    package = PROTECTED_FINDINGS.get(finding["cve"])
+    if package is None:
+        return None
+    if (finding["service"] == "migrations" or not identity.get("filesystemInspected")
+            or any(finding[key] != identity.get(key) for key in
+                   ("service", "manifestDigest", "configDigest"))):
+        fail("protected finding lacks Alpine filesystem inspection")
+    if (not SHA.fullmatch(identity.get("filesystemSha256", ""))
+            or not SHA.fullmatch(identity.get("apkDatabaseSha256", ""))):
+        fail("protected finding lacks filesystem/APK evidence digest")
+    claim = {"context": {key: context[key] for key in
+                          ("sourceSha", "approvedWorkflowBlob", "runId", "runAttempt", "artifactId")},
+             "finding": {key: finding[key] for key in
+                         ("service", "cve", "purl", "packageName", "installedVersion",
+                          "manifestDigest", "configDigest")},
+             "filesystemSha256": identity["filesystemSha256"],
+             "apkDatabaseSha256": identity["apkDatabaseSha256"],
+             "alpineRelease": identity["alpineRelease"],
+             "architecture": identity["architecture"]}
+    if package == "sqlite":
+        sqlite_libraries = identity.get("apkPackages", {}).get("sqlite-libs")
+        if (finding["packageName"] != "sqlite" or not identity.get("sqliteInspectionComplete")
+                or sqlite_libraries is None or sqlite_libraries.get("o") != "sqlite"
+                or sqlite_libraries.get("V") != finding["installedVersion"]
+                or not isinstance(identity.get("sqliteCliCandidates"), list)
+                or not isinstance(identity.get("sqliteReverseDependencies"), list)):
+            fail("SQLite finding lacks complete matching CLI/library inspection")
+        claim["inspection"] = {
+            "cliCandidates": identity["sqliteCliCandidates"],
+            "cliPaths": identity["sqliteCliPaths"],
+            "cliPackage": identity["apkPackages"].get("sqlite"),
+            "libraries": sqlite_libraries,
+            "reverseDependencies": identity["sqliteReverseDependencies"],
+            "danglingLinkCount": identity["danglingLinkCount"],
+        }
+    else:
+        installed = identity.get("apkPackages", {}).get(package)
+        binary = identity.get("binaryEvidence", {}).get(package)
+        proof = identity.get("packageProof", {}).get("packages", {}).get(package)
+        if (finding["packageName"] != package or installed is None or binary is None
+                or proof is None or installed.get("V") != finding["installedVersion"]
+                or proof.get("version") != finding["installedVersion"]
+                or proof.get("binarySha256") != binary.get("sha256")
+                or proof.get("signatureVerified") is not True
+                or not SHA.fullmatch(proof.get("apkSha256", ""))):
+            fail(f"{package}: signed package evidence does not match Scout finding")
+        claim["inspection"] = {"package": installed, "binary": binary,
+                               "signedApk": proof,
+                               "verificationHelper": identity["packageProof"]["helper"],
+                               "verificationKeys": identity["packageProof"]["keySha256"]}
+    return hashlib.sha256(json.dumps(claim, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def collect(root, context, transfer):
@@ -111,7 +172,10 @@ def collect(root, context, transfer):
                 fail(f"{service}: affected package absent from inventory")
             for purl in purls:
                 package = package_by_purl[purl]
-                finding = {"service": service, "cve": cve, "purl": purl, "packageName": package.get("name"), "installedVersion": package.get("version"), "severity": severity, "fixedVersion": rule.get("properties", {}).get("fixed_version"), "manifestDigest": identity["manifestDigest"], "configDigest": identity["configDigest"], "sqliteCliPaths": identity["sqliteCliPaths"], "sqliteCliCandidates": identity.get("sqliteCliCandidates", []), "sqlitePackageInstalled": identity.get("apkPackages", {}).get("sqlite") is not None}
+                finding = {"service": service, "cve": cve, "purl": purl, "packageName": package.get("name"), "installedVersion": package.get("version"), "severity": severity, "fixedVersion": rule.get("properties", {}).get("fixed_version"), "manifestDigest": identity["manifestDigest"], "configDigest": identity["configDigest"], "sqliteCliPaths": identity["sqliteCliPaths"], "sqliteCliCandidates": identity.get("sqliteCliCandidates", []), "sqlitePackageInstalled": identity.get("apkPackages", {}).get("sqlite") is not None, "sqliteInspectionComplete": identity.get("sqliteInspectionComplete") is True}
+                evidence_hash = protected_evidence(finding, identity, context)
+                if evidence_hash is not None:
+                    finding["evidenceSha256"] = evidence_hash
                 findings.append(finding)
                 if severity in {"HIGH", "CRITICAL", "UNSPECIFIED"}:
                     key = (service, cve, purl)
@@ -151,15 +215,21 @@ def review(flagged, context, transfer, event):
         if item.get("packageName") != finding["packageName"] or item.get("installedVersion") != finding["installedVersion"]:
             fail("disposition package/version mismatch")
         if (item["cve"] == "CVE-2026-119586" and item.get("status") == "NOT_AFFECTED"
-                and (finding["sqliteCliPaths"] or finding["sqliteCliCandidates"]
+                and (not finding.get("sqliteInspectionComplete")
+                     or finding["sqliteCliPaths"] or finding["sqliteCliCandidates"]
                      or finding["sqlitePackageInstalled"])):
-            fail("SQLite CLI/package present; NOT_AFFECTED cannot use CLI absence")
+            fail("SQLite CLI/package present or inspection incomplete; NOT_AFFECTED forbidden")
         if item.get("status") not in ("FIXED", "NOT_AFFECTED") or len(item.get("reason", "")) < 20:
             fail("disposition status/reason invalid")
         url = urlparse(item.get("supplierAdvisory", ""))
         evidence_hash = item.get("evidenceSha256", "")
         if url.scheme != "https" or not url.hostname or not SHA.fullmatch(evidence_hash) or evidence_hash == "0" * 64:
             fail("disposition evidence invalid")
+        if item["cve"] in PROTECTED_FINDINGS and evidence_hash != finding.get("evidenceSha256"):
+            fail("disposition evidence differs from protected inspection")
+        external_hash = item.get("externalEvidenceSha256")
+        if external_hash is not None and (not SHA.fullmatch(external_hash) or external_hash == "0" * 64):
+            fail("external evidence digest invalid")
         if item["cve"] in KNOWN_ADVISORIES and item["supplierAdvisory"] != KNOWN_ADVISORIES[item["cve"]]:
             fail("known CVE advisory mismatch")
         accepted[key] = item
