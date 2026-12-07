@@ -18,7 +18,8 @@ RUN sed -i '/^Signed-By:/a Snapshot: 20261207T000000Z' /etc/apt/sources.list.d/u
     && test "$(dpkg-query -W -f='${Version}' libsqlite3-0)" = '3.45.1-1ubuntu2.12' \
     && test "$(dpkg-query -W -f='${Version}' libssl3t64)" = '3.0.13-0ubuntu3.18' \
     && test "$(dpkg-query -W -f='${Version}' openssl)" = '3.0.13-0ubuntu3.18' \
-    && rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/cache/apt/archives/*.deb
+    && rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log \
+      /var/cache/apt/archives/*.deb /var/cache/ldconfig/aux-cache
 ARG SOURCE_REVISION=development
 LABEL org.opencontainers.image.source="https://github.com/uaikauaa/oficina" org.opencontainers.image.revision=${SOURCE_REVISION}
 WORKDIR /app
