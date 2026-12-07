@@ -28,6 +28,10 @@ def safe_error(error):
 def main():
     if os.name != "posix" or not Path("/proc/self/status").exists():
         raise RuntimeError("real APK integration requires Linux")
+    subprocess.run(
+        ["docker", "pull", "--platform", "linux/amd64", apk.HELPER],
+        check=True, capture_output=True, text=True, timeout=120,
+    )
     with tempfile.TemporaryDirectory(prefix="scout-apk-runtime-") as temp:
         proof = Path(temp) / "proof"
         proof.mkdir(mode=0o700)
