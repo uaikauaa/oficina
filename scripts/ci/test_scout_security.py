@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -243,6 +244,29 @@ class FilesystemTest(unittest.TestCase):
 
 
 class ApkProofTest(unittest.TestCase):
+    def test_helper_errors_are_classified_without_raw_output(self):
+        cases = (
+            ("permission denied for /private/location", "permission denied"),
+            ("UNTRUSTED signature for /private/location", "signature or integrity invalid"),
+            ("corrupt archive at /private/location", "APK corrupted"),
+            ("no such file /private/location", "file unavailable"),
+        )
+        for stderr, category in cases:
+            with self.subTest(category=category), patch.object(
+                apk.subprocess, "run", side_effect=subprocess.CalledProcessError(
+                    1, ["docker"], stderr=stderr
+                )
+            ):
+                with self.assertRaisesRegex(ValueError, category) as failure:
+                    apk.helper(Path("/proof"), "apk", "verify", "/proof/test.apk")
+                self.assertNotIn("/private/location", str(failure.exception))
+        with patch.object(apk.subprocess, "run", side_effect=subprocess.TimeoutExpired(["docker"], 60)):
+            with self.assertRaisesRegex(ValueError, "timeout"):
+                apk.helper(Path("/proof"), "apk", "verify", "/proof/test.apk")
+        with patch.object(apk.subprocess, "run", side_effect=OSError("private host path")):
+            with self.assertRaisesRegex(ValueError, "execution failed"):
+                apk.helper(Path("/proof"), "apk", "verify", "/proof/test.apk")
+
     def test_signature_and_binary_match_are_required(self):
         with tempfile.TemporaryDirectory() as temp:
             p = Path(temp)
