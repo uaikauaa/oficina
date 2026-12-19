@@ -10,7 +10,9 @@ RUN mvn -B -ntp package dependency:copy-dependencies -DincludeScope=runtime -Dma
 FROM eclipse-temurin:21-jre-noble@sha256:4a673699672c04b06a19246c9e8e9ddfc2ef1bfc92a9a0848700703029a4f28b
 # Use one signed Noble snapshot for the runtime security updates.
 RUN set -eu; \
-    sed -i '/^Signed-By:/a Snapshot: 20261219T180000Z' /etc/apt/sources.list.d/ubuntu.sources; \
+    printf '%s\n' 'Types: deb' 'URIs: https://snapshot.ubuntu.com/ubuntu/20261219T180000Z/' \
+      'Suites: noble noble-updates noble-security' 'Components: main' \
+      'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' > /etc/apt/sources.list.d/ubuntu.sources; \
     set -- \
       'bsdutils=1:2.39.3-9ubuntu6.7' \
       'dpkg=1.22.6ubuntu6.7' \
@@ -21,18 +23,16 @@ RUN set -eu; \
       'libexpat1=2.6.1-2ubuntu0.9' \
       'libgcc-s1=14.2.0-4ubuntu2~24.04.2' \
       'libmount1=2.39.3-9ubuntu6.7' \
-      'libperl5.38t64=5.38.2-3.2ubuntu0.9' \
       'libsmartcols1=2.39.3-9ubuntu6.7' \
       'libsqlite3-0=3.45.1-1ubuntu2.12' \
       'libssl3t64=3.0.13-0ubuntu3.18' \
       'libstdc++6=14.2.0-4ubuntu2~24.04.2' \
       'libuuid1=2.39.3-9ubuntu6.7' \
       'libzstd1=1.5.5+dfsg2-2ubuntu0.1' \
+      'locales=2.39-0ubuntu8.13' \
       'mount=2.39.3-9ubuntu6.7' \
       'openssl=3.0.13-0ubuntu3.18' \
-      'perl=5.38.2-3.2ubuntu0.9' \
       'perl-base=5.38.2-3.2ubuntu0.9' \
-      'perl-modules-5.38=5.38.2-3.2ubuntu0.9' \
       'tar=1.35+dfsg-3ubuntu0.5' \
       'util-linux=2.39.3-9ubuntu6.7' \
       'wget=1.21.4-1ubuntu4.6'; \
