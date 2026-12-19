@@ -41,7 +41,7 @@ RUN set -eu; \
     for package in "$@"; do \
       test "$(dpkg-query -W -f='${Version}' "${package%%=*}")" = "${package#*=}"; \
     done; \
-    rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log \
+    rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/log/alternatives.log \
       /var/cache/apt/archives/*.deb /var/cache/ldconfig/aux-cache
 ARG SOURCE_REVISION=development
 LABEL org.opencontainers.image.source="https://github.com/uaikauaa/oficina" org.opencontainers.image.revision=${SOURCE_REVISION}
