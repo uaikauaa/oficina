@@ -16,7 +16,7 @@ CDN = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64"
 MAX_APK = 5_000_000
 PACKAGES = {
     "musl": ("1.2.6-r3", "lib/ld-musl-x86_64.so.1"),
-    "busybox": ("1.37.0-r32", "bin/busybox"),
+    "busybox": ("1.37.0-r35", "bin/busybox"),
 }
 KEYS = {
     "alpine-devel@lists.alpinelinux.org-4a6a0840.rsa.pub": "9c102bcc376af1498d549b77bdbfa815ae86faa1d2d82f040e616b18ef2df2d4",

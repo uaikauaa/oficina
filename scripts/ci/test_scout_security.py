@@ -51,7 +51,7 @@ def layer(entries):
 
 
 DB = (b"P:musl\nV:1.2.6-r3\nA:x86_64\no:musl\nF:lib\nR:ld-musl-x86_64.so.1\n\n"
-      b"P:busybox\nV:1.37.0-r32\nA:x86_64\no:busybox\nF:bin\nR:busybox\n\n"
+      b"P:busybox\nV:1.37.0-r35\nA:x86_64\no:busybox\nF:bin\nR:busybox\n\n"
       b"P:sqlite-libs\nV:3.53.4-r0\nA:x86_64\no:sqlite\np:so:libsqlite3.so.0=0\n"
       b"F:usr/lib\nR:libsqlite3.so.0\n\n"
       b"P:consumer\nV:1-r0\nA:x86_64\nD:so:libsqlite3.so.0\n\n")
@@ -275,7 +275,7 @@ class ApkProofTest(unittest.TestCase):
                 "service": "backend", "filesystemInspected": True,
                 "apkPackages": {
                     "musl": {"P": "musl", "V": "1.2.6-r3", "A": "x86_64", "o": "musl"},
-                    "busybox": {"P": "busybox", "V": "1.37.0-r32", "A": "x86_64", "o": "busybox"},
+                    "busybox": {"P": "busybox", "V": "1.37.0-r35", "A": "x86_64", "o": "busybox"},
                 },
                 "binaryEvidence": {
                     name: {"sha256": hashlib.sha256(name.encode()).hexdigest()}
@@ -323,7 +323,7 @@ class DispositionTest(unittest.TestCase):
             "packageProof": {"helper": apk.HELPER, "keySha256": apk.KEYS, "packages": {}},
         }
         for cve, package, version in (("CVE-2026-107891", "musl", "1.2.6-r3"),
-                                      ("CVE-2026-140044", "busybox", "1.37.0-r32")):
+                                      ("CVE-2026-140044", "busybox", "1.37.0-r35")):
             with self.subTest(cve=cve):
                 identity["apkPackages"][package] = {"P": package, "V": version,
                                                      "A": "x86_64", "o": package}
@@ -381,7 +381,7 @@ class DispositionTest(unittest.TestCase):
     def test_alpine_sbom_requires_matching_signed_package_identity(self):
         identity = {"apkPackages": {
             "musl": {"V": "1.2.6-r3", "o": "musl"},
-            "busybox": {"V": "1.37.0-r32", "o": "busybox"},
+            "busybox": {"V": "1.37.0-r35", "o": "busybox"},
         }}
         packages = [{"type": "apk", "name": name, "version": record["V"],
                      "purl": f"pkg:apk/alpine/{name}@{record['V']}?arch=x86_64&os_name=alpine&os_version=3.24"}
