@@ -13,7 +13,7 @@ FROM eclipse-temurin:21-jre-alpine@sha256:82cf3d9ccbe1ed46252008d51b2f2329e6b9e8
 RUN apk add --no-cache \
     'busybox=1.37.0-r35' 'busybox-binsh=1.37.0-r35' 'ssl_client=1.37.0-r35' \
     'gnutls=3.8.14-r0' 'libexpat=2.11.0-r0' 'libfontenc=1.1.10-r0' \
-    'libcrypto3=3.5.10-r0' 'libssl3=3.5.10-r0' 'openssl=3.5.10-r0' 'zlib=1.4-r0' \
+    'libcrypto3=3.5.10-r0' 'libssl3=3.5.10-r0' 'openssl=3.5.10-r0' 'sqlite-libs=3.54.1-r1' 'zlib=1.4-r0' \
     && rm -f /var/log/apk.log
 
 ARG SOURCE_REVISION=development
