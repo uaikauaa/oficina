@@ -121,3 +121,35 @@ test('ZIP inventory policy rejects unexpected and duplicate members', () => {
   }
   assert.throws(() => validateZipEntries([...allowed, allowed[0]], allowed));
 });
+
+test('age producer reads only the versioned recipient and pins its hash before encryption', () => {
+  const producer = readFileSync(new URL('../../.github/workflows/validation.yml', import.meta.url), 'utf8');
+  const intake = readFileSync(new URL('./scout-intake.py', import.meta.url), 'utf8');
+  const expectedFingerprint = intake.match(/"G20261223": "([a-f0-9]{64})"/)?.[1];
+  assert.ok(expectedFingerprint);
+  assert.deepEqual(producer.match(/\bvars\.SCOUT_AGE_RECIPIENT\w*/g), ['vars.SCOUT_AGE_RECIPIENT_G20261223']);
+  const pinCheck = producer.indexOf(`[[ "$SCOUT_AGE_RECIPIENT_SHA256" == '${expectedFingerprint}' ]]`);
+  const encryption = producer.indexOf('age/age" -r "$SCOUT_AGE_RECIPIENT"');
+  assert.ok(pinCheck >= 0 && encryption > pinCheck);
+  assert.ok(producer.includes("ageGeneration: 'G20261223', ageRecipientSha256: process.env.SCOUT_AGE_RECIPIENT_SHA256"));
+  assert.doesNotMatch(producer, /secrets\.SCOUT_AGE_IDENTITY/);
+});
+
+test('only the validated intake output selects the corresponding protected age secret', () => {
+  const trusted = readFileSync(new URL('../../.github/workflows/scout-trusted.yml', import.meta.url), 'utf8');
+  assert.match(trusted, /^    environment: security-audit$/m);
+  assert.match(trusted, /^    if: github\.event_name == 'workflow_dispatch' && github\.repository == 'uaikauaa\/oficina' && github\.ref == 'refs\/heads\/main' && github\.actor == 'uaikauaa' && github\.triggering_actor == 'uaikauaa'$/m);
+  const decryptSteps = trusted.split(/^      - name: /m).filter(step => step.includes('secrets.SCOUT_AGE_IDENTITY'));
+  assert.equal(decryptSteps.length, 2);
+  for (const [step, generation, secret] of [
+    [decryptSteps[0], 'LEGACY', 'SCOUT_AGE_IDENTITY'],
+    [decryptSteps[1], 'G20261223', 'SCOUT_AGE_IDENTITY_G20261223'],
+  ]) {
+    assert.ok(step.includes(`if: steps.scout-intake.outputs.age_generation == '${generation}'`));
+    assert.deepEqual(step.match(/\bsecrets\.SCOUT_AGE_IDENTITY\w*/g), [`secrets.${secret}`]);
+  }
+  const versioned = decryptSteps[1];
+  const fingerprintCheck = versioned.indexOf('== "$SCOUT_AGE_RECIPIENT_SHA256"');
+  assert.ok(fingerprintCheck >= 0 && versioned.indexOf('age/age" -d') > fingerprintCheck);
+  assert.match(trusted, /id: scout-intake[\s\S]+run: python3 scripts\/ci\/scout-intake\.py download/);
+});
