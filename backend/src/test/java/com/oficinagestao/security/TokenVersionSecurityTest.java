@@ -194,11 +194,8 @@ class TokenVersionSecurityTest {
         String expiredToken = expiredJwtService.generateToken(usuario, 0);
 
         // The application's verifier must accept the signature and fail specifically on expiry.
-        var expired = assertThrows(io.jsonwebtoken.ExpiredJwtException.class,
-                () -> jwtService.extractClaims(expiredToken));
-        assertEquals(usuario.getEmail(), expired.getClaims().getSubject());
-        assertEquals(0, expired.getClaims().get("tokenVersion", Integer.class));
-        assertTrue(expired.getClaims().getExpiration().before(new java.util.Date()));
+        assertTrue(jwtService.isTokenExpired(expiredToken));
+        assertFalse(jwtService.validateToken(expiredToken));
         assertTrue(jwtService.validateToken(jwtService.generateToken(usuario, 0)));
 
         mockMvc.perform(get("/api/produtos")

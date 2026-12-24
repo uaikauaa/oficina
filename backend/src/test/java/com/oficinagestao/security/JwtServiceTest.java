@@ -1,5 +1,10 @@
 package com.oficinagestao.security;
 
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.MACSigner;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.env.MockEnvironment;
@@ -35,14 +40,13 @@ class JwtServiceTest {
         JwtService service = new JwtService(secret, 900000L);
         byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(secret.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        var key = io.jsonwebtoken.security.Keys.hmacShaKeyFor(digest);
-        String unscoped = io.jsonwebtoken.Jwts.builder()
+        var unscoped = new SignedJWT(new JWSHeader(JWSAlgorithm.HS256), new JWTClaimsSet.Builder()
                 .subject("jwt-security@example.invalid")
-                .issuedAt(new java.util.Date())
-                .expiration(new java.util.Date(System.currentTimeMillis() + 900000L))
-                .signWith(key, io.jsonwebtoken.Jwts.SIG.HS256)
-                .compact();
-        assertFalse(service.validateToken(unscoped));
+                .issueTime(new java.util.Date())
+                .expirationTime(new java.util.Date(System.currentTimeMillis() + 900000L))
+                .build());
+        unscoped.sign(new MACSigner(digest));
+        assertFalse(service.validateToken(unscoped.serialize()));
     }
 
     @Test
@@ -51,15 +55,14 @@ class JwtServiceTest {
         JwtService service = new JwtService(secret, 900000L);
         byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(secret.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        var key = io.jsonwebtoken.security.Keys.hmacShaKeyFor(digest);
-        String noExpiry = io.jsonwebtoken.Jwts.builder()
+        var noExpiry = new SignedJWT(new JWSHeader(JWSAlgorithm.HS256), new JWTClaimsSet.Builder()
                 .subject("jwt-security@example.invalid")
                 .issuer(JwtService.ISSUER)
-                .audience().add(JwtService.AUDIENCE).and()
-                .issuedAt(new java.util.Date())
-                .signWith(key, io.jsonwebtoken.Jwts.SIG.HS256)
-                .compact();
-        assertFalse(service.validateToken(noExpiry));
+                .audience(JwtService.AUDIENCE)
+                .issueTime(new java.util.Date())
+                .build());
+        noExpiry.sign(new MACSigner(digest));
+        assertFalse(service.validateToken(noExpiry.serialize()));
     }
 
     // =========================================================================

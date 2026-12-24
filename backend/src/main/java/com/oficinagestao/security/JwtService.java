@@ -2,10 +2,13 @@ package com.oficinagestao.security;
 
 import com.oficinagestao.entity.Role;
 import com.oficinagestao.entity.Usuario;
-import io.jsonwebtoken.Claims;
-import io.jsonwebtoken.JwtException;
-import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.security.Keys;
+import com.nimbusds.jose.JOSEException;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.MACSigner;
+import com.nimbusds.jose.crypto.MACVerifier;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.env.Environment;
@@ -13,9 +16,11 @@ import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.SecretKey;
+import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.text.ParseException;
 import java.util.Date;
 import java.util.List;
 import java.util.Set;
@@ -90,7 +95,7 @@ public class JwtService {
             // Garante uma chave segura de 256 bits via SHA-256
             MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
             byte[] hash = sha256.digest(secret.getBytes(StandardCharsets.UTF_8));
-            return Keys.hmacShaKeyFor(hash);
+            return new SecretKeySpec(hash, "HmacSHA256");
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("Algoritmo SHA-256 não disponível", e);
         }
@@ -109,24 +114,30 @@ public class JwtService {
                 .map(Role::getNome)
                 .collect(Collectors.toList());
 
-        return Jwts.builder()
+        var claims = new JWTClaimsSet.Builder()
                 .subject(usuario.getEmail())
                 .issuer(ISSUER)
-                .audience().add(AUDIENCE).and()
+                .audience(List.of(AUDIENCE))
                 .claim("userId", usuario.getId())
                 .claim("roles", roles)
                 .claim("tokenVersion", tokenVersion)
-                .issuedAt(now)
-                .expiration(expiryDate)
-                .signWith(secretKey, Jwts.SIG.HS256)
-                .compact();
+                .issueTime(now)
+                .expirationTime(expiryDate)
+                .build();
+        var jwt = new SignedJWT(new JWSHeader(JWSAlgorithm.HS256), claims);
+        try {
+            jwt.sign(new MACSigner(secretKey));
+            return jwt.serialize();
+        } catch (JOSEException e) {
+            throw new IllegalStateException("Falha ao assinar JWT", e);
+        }
     }
 
     public boolean validateToken(String token) {
         try {
             extractClaims(token);
             return true;
-        } catch (JwtException | IllegalArgumentException e) {
+        } catch (IllegalArgumentException e) {
             return false;
         }
     }
@@ -136,8 +147,7 @@ public class JwtService {
     }
 
     public Long extractUserId(String token) {
-        Claims claims = extractClaims(token);
-        Object userId = claims.get("userId");
+        Object userId = extractClaims(token).getClaim("userId");
         if (userId instanceof Number number) {
             return number.longValue();
         }
@@ -146,42 +156,66 @@ public class JwtService {
 
     public Integer extractTokenVersion(String token) {
         try {
-            Claims claims = extractClaims(token);
-            Object version = claims.get("tokenVersion");
+            Object version = extractClaims(token).getClaim("tokenVersion");
             if (version instanceof Number number) {
                 return number.intValue();
             }
             return null;
-        } catch (JwtException | IllegalArgumentException e) {
+        } catch (IllegalArgumentException e) {
             return null;
         }
     }
 
-    @SuppressWarnings("unchecked")
     public Set<String> extractRoles(String token) {
-        List<String> roles = extractClaims(token).get("roles", List.class);
-        return roles != null ? Set.copyOf(roles) : Set.of();
+        try {
+            List<String> roles = extractClaims(token).getStringListClaim("roles");
+            return roles != null ? Set.copyOf(roles) : Set.of();
+        } catch (ParseException e) {
+            throw new IllegalArgumentException("Roles do JWT invalidos");
+        }
     }
 
-    public Claims extractClaims(String token) {
-        var parsed = parser().parseSignedClaims(token);
-        Claims claims = parsed.getPayload();
-        if (!Jwts.SIG.HS256.getId().equals(parsed.getHeader().getAlgorithm())
-                || claims.getExpiration() == null
-                || claims.getIssuedAt() == null
-                || claims.getIssuedAt().after(new Date())) {
-            throw new JwtException("JWT fora da política de assinatura ou validade");
+    JWTClaimsSet extractClaims(String token) {
+        // Accept only compact signed tokens. Reject JWE before handing any data to Nimbus.
+        if (token == null || token.split("\\.", 4).length != 3) {
+            throw new IllegalArgumentException("Formato de JWT invalido");
         }
-        return claims;
+        try {
+            SignedJWT jwt = SignedJWT.parse(token);
+            JWSHeader header = jwt.getHeader();
+            if (!JWSAlgorithm.HS256.equals(header.getAlgorithm())
+                    || !header.isBase64URLEncodePayload()
+                    || header.toJSONObject().containsKey("zip")
+                    || !jwt.verify(new MACVerifier(secretKey))) {
+                throw new IllegalArgumentException("Cabecalho ou assinatura JWT invalida");
+            }
+
+            JWTClaimsSet claims = jwt.getJWTClaimsSet();
+            Date now = new Date();
+            Date expiration = claims.getExpirationTime();
+            Date notBefore = claims.getNotBeforeTime();
+            if (!ISSUER.equals(claims.getIssuer()) || !claims.getAudience().contains(AUDIENCE)
+                    || expiration == null || claims.getIssueTime() == null
+                    || claims.getIssueTime().after(now) || (notBefore != null && notBefore.after(now))) {
+                throw new IllegalArgumentException("JWT fora da politica de validade");
+            }
+            if (!expiration.after(now)) {
+                throw new ExpiredTokenException();
+            }
+            return claims;
+        } catch (ParseException | JOSEException e) {
+            // Parsing errors from a library can include parts of the untrusted token.
+            throw new IllegalArgumentException("JWT invalido");
+        }
     }
 
     public boolean isTokenExpired(String token) {
         try {
-            Claims claims = extractClaims(token);
-            return claims.getExpiration().before(new Date());
-        } catch (io.jsonwebtoken.ExpiredJwtException e) {
+            extractClaims(token);
+            return false;
+        } catch (ExpiredTokenException e) {
             return true;
-        } catch (JwtException | IllegalArgumentException e) {
+        } catch (IllegalArgumentException e) {
             return false;
         }
     }
@@ -190,11 +224,9 @@ public class JwtService {
         return expirationMs;
     }
 
-    private io.jsonwebtoken.JwtParser parser() {
-        return Jwts.parser()
-                .verifyWith(secretKey)
-                .requireIssuer(ISSUER)
-                .requireAudience(AUDIENCE)
-                .build();
+    private static final class ExpiredTokenException extends IllegalArgumentException {
+        private ExpiredTokenException() {
+            super("JWT expirado");
+        }
     }
 }
