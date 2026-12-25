@@ -19,6 +19,14 @@ on:
         description: SHA Git blob de validation.yml revisado pelo proprietario no commit fonte
         required: true
         type: string
+      approved_age_generation:
+        description: Geracao age aprovada para o artefato cifrado
+        required: true
+        type: choice
+        default: LEGACY
+        options:
+          - LEGACY
+          - G20261223
       dispositions:
         description: JSON de decisoes explicitas do proprietario para todos os achados altos, criticos ou indeterminados
         required: false
@@ -51,18 +59,20 @@ jobs:
           cd "$RUNNER_TEMP"
           curl --fail --location --silent --show-error --retry 3 -O https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-linux-amd64.tar.gz
           echo 'cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10  age-v1.3.2-linux-amd64.tar.gz' | sha256sum --check
-          tar -xzf age-v1.3.2-linux-amd64.tar.gz age/age
+          tar -xzf age-v1.3.2-linux-amd64.tar.gz age/age age/age-keygen
           curl --fail --location --silent --show-error --retry 3 -O https://github.com/docker/scout-cli/releases/download/v1.29.0/docker-scout_1.29.0_linux_amd64.tar.gz
           echo '9157cdc9372b478a8cd51dd53f5e9c74a7e34056ea291c65520bf76016fa72f4  docker-scout_1.29.0_linux_amd64.tar.gz' | sha256sum --check
           tar -xzf docker-scout_1.29.0_linux_amd64.tar.gz docker-scout
-          chmod +x age/age docker-scout
+          chmod +x age/age age/age-keygen docker-scout
           ./age/age --version
           ./docker-scout version
       - name: Baixar e validar ZIP cifrado do run exato
+        id: scout-intake
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/scout-intake.py download "$RUNNER_TEMP/scout-context.json" "$RUNNER_TEMP/scout-input"
-      - name: Descriptografar sem executar OCI do PR
+      - name: Descriptografar OCI historicos
+        if: steps.scout-intake.outputs.age_generation == 'LEGACY'
         env:
           SCOUT_AGE_IDENTITY: ${{ secrets.SCOUT_AGE_IDENTITY }}
         run: |
@@ -72,6 +82,27 @@ jobs:
           identity="$RUNNER_TEMP/scout-age-identity"
           trap 'rm -f "$identity"' EXIT
           printf '%s\n' "$SCOUT_AGE_IDENTITY" > "$identity"
+          unset SCOUT_AGE_IDENTITY
+          for service in backend frontend migrations; do
+            "$RUNNER_TEMP/age/age" -d -i "$identity" -o "$RUNNER_TEMP/scout-input/$service.oci.tar" "$RUNNER_TEMP/scout-input/$service.oci.tar.age"
+          done
+      - name: Descriptografar OCI da geracao G20261223
+        if: steps.scout-intake.outputs.age_generation == 'G20261223'
+        env:
+          SCOUT_AGE_IDENTITY: ${{ secrets.SCOUT_AGE_IDENTITY_G20261223 }}
+          SCOUT_AGE_RECIPIENT_SHA256: ${{ steps.scout-intake.outputs.age_recipient_sha256 }}
+        run: |
+          set -euo pipefail
+          test -n "${SCOUT_AGE_IDENTITY:-}" || { echo '::error::Identidade age G20261223 ausente'; exit 1; }
+          umask 077
+          identity="$RUNNER_TEMP/scout-age-identity"
+          trap 'rm -f "$identity"' EXIT
+          printf '%s\n' "$SCOUT_AGE_IDENTITY" > "$identity"
+          unset SCOUT_AGE_IDENTITY
+          recipient=$("$RUNNER_TEMP/age/age-keygen" -y "$identity" 2>/dev/null) || { echo '::error::Identidade age G20261223 invalida'; exit 1; }
+          [[ "$recipient" =~ ^age1[a-z0-9]{58}$ ]] || { echo '::error::Recipient age derivado invalido'; exit 1; }
+          recipient_sha256=$(printf '%s' "$recipient" | sha256sum)
+          [[ "${recipient_sha256%% *}" == "$SCOUT_AGE_RECIPIENT_SHA256" ]] || { echo '::error::Identidade age nao corresponde ao manifesto validado'; exit 1; }
           for service in backend frontend migrations; do
             "$RUNNER_TEMP/age/age" -d -i "$identity" -o "$RUNNER_TEMP/scout-input/$service.oci.tar" "$RUNNER_TEMP/scout-input/$service.oci.tar.age"
           done

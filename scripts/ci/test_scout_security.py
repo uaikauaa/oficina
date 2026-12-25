@@ -4,12 +4,14 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 
 def module(name, filename):
@@ -22,6 +24,114 @@ def module(name, filename):
 filesystem = module("scout_filesystem", "scout-filesystem.py")
 apk = module("scout_apk", "scout-apk.py")
 report = module("scout_report", "scout-report.py")
+intake = module("scout_intake", "scout-intake.py")
+
+
+class AgeIntakeTest(unittest.TestCase):
+    generation = "G20261223"
+    fields = {"ageGeneration": generation,
+              "ageRecipientSha256": intake.AGE_RECIPIENT_SHA256[generation]}
+
+    def extract(self, approved, metadata, *, changed_source=False, changed_cipher=False):
+        context = {"repository": "uaikauaa/oficina", "sourceSha": "a" * 40,
+                   "runId": 75, "runAttempt": 2, "ageGeneration": approved}
+        payloads = {f"{service}.oci.tar.age": f"synthetic {service}".encode()
+                    for service in ("backend", "frontend", "migrations")}
+        manifest = {key: context[key] for key in ("repository", "sourceSha", "runId", "runAttempt")}
+        manifest["platform"] = "linux/amd64"
+        manifest["images"] = {
+            name.split(".")[0]: {"manifestDigest": "sha256:" + "b" * 64,
+                                 "cipherSha256": hashlib.sha256(payload).hexdigest()}
+            for name, payload in payloads.items()
+        }
+        manifest.update(metadata)
+        if changed_source:
+            manifest["runAttempt"] = 1
+        if changed_cipher:
+            payloads["backend.oci.tar.age"] = b"changed"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root / "transfer.zip"
+            destination = root / "intake"
+            destination.mkdir()
+            payloads["transfer-manifest.json"] = json.dumps(manifest).encode()
+            with zipfile.ZipFile(archive, "w") as output:
+                for name, payload in payloads.items():
+                    item = zipfile.ZipInfo(name)
+                    item.external_attr = 0o100600 << 16
+                    output.writestr(item, payload)
+            intake.extract_zip(archive, destination, context)
+            self.assertEqual({file.name for file in destination.iterdir()}, intake.FILES)
+
+    def test_generation_approval_is_closed_before_api_access(self):
+        env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REPOSITORY": "uaikauaa/oficina",
+               "GITHUB_REF": "refs/heads/main", "GITHUB_ACTOR": "uaikauaa",
+               "GITHUB_TRIGGERING_ACTOR": "uaikauaa"}
+        with patch.dict(os.environ, env, clear=True), patch.object(intake, "request_json") as request:
+            for unapproved in ("", "unknown", None, ["G20261223"]):
+                with self.subTest(value=unapproved), self.assertRaisesRegex(SystemExit, "unsupported owner-approved"):
+                    intake.preflight({"inputs": {"approved_age_generation": unapproved}}, "test", "uaikauaa/oficina")
+            request.assert_not_called()
+
+    def test_accepts_historical_and_explicit_versioned_manifests(self):
+        self.extract("LEGACY", {})
+        self.extract(self.generation, self.fields)
+
+    def test_preflight_records_the_approved_generation_for_the_exact_run(self):
+        repo, source, workflow_blob = "uaikauaa/oficina", "a" * 40, "b" * 40
+        actor = {"login": "uaikauaa", "id": 41}
+        repository = {"full_name": repo, "owner": actor, "id": 42}
+        job_names = ("Imagens backend/frontend, Trivy, SBOM e segredos",
+                     "Flyway real em PostgreSQL descartavel", "Playwright - fluxos com API mockada")
+        replies = [
+            repository, {"commit": {"sha": source}},
+            {"repository": repository, "head_repository": repository,
+             "name": "Validacao Complementar - Flyway Real e E2E", "path": ".github/workflows/validation.yml",
+             "workflow_id": 13, "actor": actor, "triggering_actor": actor, "status": "completed",
+             "conclusion": "success", "id": 75, "run_attempt": 2, "event": "push", "head_branch": "main",
+             "head_sha": source},
+            {"id": 13},
+            {"total_count": 3, "jobs": [{"name": name, "conclusion": "success", "run_id": 75,
+                                        "run_attempt": 2} for name in job_names]},
+            {"sha": workflow_blob},
+            {"artifacts": [{"name": f"scout-oci-75-2-{source}", "id": 15, "size_in_bytes": 100,
+                            "workflow_run": {"id": 75, "repository_id": 42,
+                                             "head_repository_id": 42, "head_sha": source}}]},
+        ]
+        env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REPOSITORY": repo, "GITHUB_REF": "refs/heads/main",
+               "GITHUB_ACTOR": "uaikauaa", "GITHUB_TRIGGERING_ACTOR": "uaikauaa", "GITHUB_ACTOR_ID": "41",
+               "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": source}
+        inputs = {"source_run_id": "75", "approved_source_attempt": "2", "approved_source_sha": source,
+                  "approved_validation_blob": workflow_blob}
+        for extra, expected, checksum in (({}, "LEGACY", None),
+                                          ({"approved_age_generation": self.generation}, self.generation,
+                                           self.fields["ageRecipientSha256"])):
+            with self.subTest(expected=expected), patch.dict(os.environ, env, clear=True), \
+                    patch.object(intake, "request_json", side_effect=replies):
+                context = intake.preflight({"inputs": {**inputs, **extra}}, "fixture-token", repo)
+                self.assertEqual((context["ageGeneration"], context["ageRecipientSha256"]), (expected, checksum))
+                self.assertEqual((context["sourceSha"], context["runAttempt"], context["artifactId"]), (source, 2, 15))
+
+    def test_rejects_missing_partial_or_mismatched_generation_metadata(self):
+        cases = (
+            ("LEGACY", self.fields, "legacy transfer"),
+            ("LEGACY", {"ageGeneration": None}, "legacy transfer"),
+            ("LEGACY", {"ageRecipientSha256": None}, "legacy transfer"),
+            (self.generation, {}, "age generation mismatch"),
+            (self.generation, {"ageGeneration": self.generation}, "age recipient checksum mismatch"),
+            (self.generation, {"ageRecipientSha256": self.fields["ageRecipientSha256"]}, "age generation mismatch"),
+            (self.generation, {**self.fields, "ageGeneration": "LEGACY"}, "age generation mismatch"),
+            (self.generation, {**self.fields, "ageRecipientSha256": "c" * 64}, "age recipient checksum mismatch"),
+        )
+        for approved, metadata, error in cases:
+            with self.subTest(approved=approved, metadata=metadata), self.assertRaisesRegex(SystemExit, error):
+                self.extract(approved, metadata)
+
+    def test_versioned_manifest_still_requires_provenance_and_cipher_checks(self):
+        for flags, error in (({"changed_source": True}, "runAttempt mismatch"),
+                             ({"changed_cipher": True}, "encrypted OCI checksum mismatch")):
+            with self.subTest(flags=flags), self.assertRaisesRegex(SystemExit, error):
+                self.extract(self.generation, self.fields, **flags)
 
 
 def layer(entries):
@@ -51,7 +161,7 @@ def layer(entries):
 
 
 DB = (b"P:musl\nV:1.2.6-r3\nA:x86_64\no:musl\nF:lib\nR:ld-musl-x86_64.so.1\n\n"
-      b"P:busybox\nV:1.37.0-r32\nA:x86_64\no:busybox\nF:bin\nR:busybox\n\n"
+      b"P:busybox\nV:1.37.0-r35\nA:x86_64\no:busybox\nF:bin\nR:busybox\n\n"
       b"P:sqlite-libs\nV:3.53.4-r0\nA:x86_64\no:sqlite\np:so:libsqlite3.so.0=0\n"
       b"F:usr/lib\nR:libsqlite3.so.0\n\n"
       b"P:consumer\nV:1-r0\nA:x86_64\nD:so:libsqlite3.so.0\n\n")
@@ -275,7 +385,7 @@ class ApkProofTest(unittest.TestCase):
                 "service": "backend", "filesystemInspected": True,
                 "apkPackages": {
                     "musl": {"P": "musl", "V": "1.2.6-r3", "A": "x86_64", "o": "musl"},
-                    "busybox": {"P": "busybox", "V": "1.37.0-r32", "A": "x86_64", "o": "busybox"},
+                    "busybox": {"P": "busybox", "V": "1.37.0-r35", "A": "x86_64", "o": "busybox"},
                 },
                 "binaryEvidence": {
                     name: {"sha256": hashlib.sha256(name.encode()).hexdigest()}
@@ -323,7 +433,7 @@ class DispositionTest(unittest.TestCase):
             "packageProof": {"helper": apk.HELPER, "keySha256": apk.KEYS, "packages": {}},
         }
         for cve, package, version in (("CVE-2026-107891", "musl", "1.2.6-r3"),
-                                      ("CVE-2026-140044", "busybox", "1.37.0-r32")):
+                                      ("CVE-2026-140044", "busybox", "1.37.0-r35")):
             with self.subTest(cve=cve):
                 identity["apkPackages"][package] = {"P": package, "V": version,
                                                      "A": "x86_64", "o": package}
@@ -381,7 +491,7 @@ class DispositionTest(unittest.TestCase):
     def test_alpine_sbom_requires_matching_signed_package_identity(self):
         identity = {"apkPackages": {
             "musl": {"V": "1.2.6-r3", "o": "musl"},
-            "busybox": {"V": "1.37.0-r32", "o": "busybox"},
+            "busybox": {"V": "1.37.0-r35", "o": "busybox"},
         }}
         packages = [{"type": "apk", "name": name, "version": record["V"],
                      "purl": f"pkg:apk/alpine/{name}@{record['V']}?arch=x86_64&os_name=alpine&os_version=3.24"}

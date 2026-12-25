@@ -1,33 +1,89 @@
 package com.oficinagestao.security;
 
-import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.security.Keys;
 import org.junit.jupiter.api.Test;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
-import java.util.Date;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.Set;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class JwtBoundaryAuditTest {
-    @Test void rejectsUnsignedTamperedFutureExpiredAndWrongAlgorithmTokens() throws Exception {
-        String secret = "independent-jwt-boundary-audit-synthetic-key-2026";
-        var service = new JwtService(secret, 900000L);
-        var key = Keys.hmacShaKeyFor(MessageDigest.getInstance("SHA-256").digest(secret.getBytes(StandardCharsets.UTF_8)));
-        long now = System.currentTimeMillis();
-        java.util.function.Supplier<io.jsonwebtoken.JwtBuilder> claims = () -> Jwts.builder()
-                .subject("audit@oficina.invalid").issuer(JwtService.ISSUER)
-                .audience().add(JwtService.AUDIENCE).and()
-                .issuedAt(new Date(now - 1000)).expiration(new Date(now + 60000));
-        assertFalse(service.validateToken(claims.get().compact()));
-        assertFalse(service.validateToken(claims.get().issuedAt(new Date(now + 60000)).signWith(key).compact()));
-        assertFalse(service.validateToken(claims.get().notBefore(new Date(now + 60000)).signWith(key).compact()));
-        assertFalse(service.validateToken(claims.get().expiration(new Date(now - 500)).signWith(key).compact()));
-        var wideKey = Keys.hmacShaKeyFor(MessageDigest.getInstance("SHA-512").digest(secret.getBytes(StandardCharsets.UTF_8)));
-        assertFalse(service.validateToken(claims.get().signWith(wideKey, Jwts.SIG.HS512).compact()));
-        String valid = claims.get().signWith(key, Jwts.SIG.HS256).compact();
-        assertTrue(service.validateToken(valid));
-        String[] parts = valid.split("\\.");
-        String payload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("{\"sub\":\"admin@oficina.invalid\"}".getBytes(StandardCharsets.UTF_8));
-        assertFalse(service.validateToken(parts[0] + "." + payload + "." + parts[2]));
+    private static final String SECRET = "independent-jwt-boundary-audit-synthetic-key-2026";
+    private static final String HS256 = "{\"alg\":\"HS256\"}";
+    private final JwtService service = new JwtService(SECRET, 900000L);
+
+    @Test
+    void acceptsExistingCompactTokensWithSameKeyAndRejectsThemAfterKeyReplacement() throws Exception {
+        long now = Instant.now().getEpochSecond();
+        String claims = claims(now - 1, now + 60);
+        String token = sign(HS256, claims, "HmacSHA256");
+        assertTrue(service.validateToken(token));
+        assertEquals("audit@oficina.invalid", service.extractEmail(token));
+        assertEquals(42L, service.extractUserId(token));
+        assertEquals(7, service.extractTokenVersion(token));
+        assertEquals(Set.of("ROLE_ADMIN"), service.extractRoles(token));
+        assertTrue(service.validateToken(sign(HS256,
+                claims.replace("[\"oficina-gestao-api\"]", "\"oficina-gestao-api\""), "HmacSHA256")));
+
+        var restarted = new JwtService(SECRET, 900000L);
+        var rotated = new JwtService("different-synthetic-signing-key-after-rotation", 900000L);
+        assertTrue(restarted.validateToken(token));
+        assertFalse(rotated.validateToken(token));
+        assertFalse(rotated.isTokenExpired(token));
+    }
+
+    @Test
+    void rejectsInvalidSignaturesAlgorithmsAndClaims() throws Exception {
+        long now = Instant.now().getEpochSecond();
+        String valid = claims(now - 1, now + 60);
+        String[] parts = sign(HS256, valid, "HmacSHA256").split("\\.");
+        assertFalse(service.validateToken(parts[0] + "." + base64(valid.replace("audit@", "other@")) + "." + parts[2]));
+        assertFalse(service.validateToken(base64("{\"alg\":\"none\"}") + "." + parts[1] + "."));
+        assertFalse(service.validateToken(sign("{\"alg\":\"HS512\"}", valid, "HmacSHA512")));
+        assertFalse(service.validateToken(sign(HS256, valid.replace("\"oficina-gestao\"", "\"other\""), "HmacSHA256")));
+        assertFalse(service.validateToken(sign(HS256, valid.replace("oficina-gestao-api", "other-api"), "HmacSHA256")));
+        assertFalse(service.validateToken(sign(HS256, claims(now + 60, now + 90), "HmacSHA256")));
+        assertFalse(service.validateToken(sign(HS256, valid.replaceFirst("\\{", "{\"nbf\":" + (now + 60) + ","), "HmacSHA256")));
+        String expired = sign(HS256, claims(now - 60, now - 1), "HmacSHA256");
+        assertFalse(service.validateToken(expired));
+        assertTrue(service.isTokenExpired(expired));
+    }
+
+    @Test
+    void rejectsJweCompressionAndMalformedInput() throws Exception {
+        String jwe = base64("{\"alg\":\"dir\",\"enc\":\"A256GCM\",\"zip\":\"DEF\"}") + "..a.b.c";
+        assertFalse(service.validateToken(jwe));
+        assertFalse(service.validateToken(sign("{\"alg\":\"HS256\",\"zip\":\"DEF\"}", "not-compressed", "HmacSHA256")));
+        assertFalse(service.validateToken(sign(HS256, "not-json", "HmacSHA256")));
+        assertFalse(service.validateToken("invalid.payload.signature"));
+        assertFalse(service.validateToken("only-one-segment"));
+        assertFalse(service.validateToken(null));
+    }
+
+    private static String claims(long issued, long expires) {
+        return """
+                {"sub":"audit@oficina.invalid","iss":"oficina-gestao","aud":["oficina-gestao-api"],
+                 "iat":%d,"exp":%d,"userId":42,"roles":["ROLE_ADMIN"],"tokenVersion":7}
+                """.formatted(issued, expires);
+    }
+
+    private static String sign(String header, String payload, String algorithm) throws GeneralSecurityException {
+        String hash = algorithm.equals("HmacSHA512") ? "SHA-512" : "SHA-256";
+        var key = MessageDigest.getInstance(hash).digest(SECRET.getBytes(StandardCharsets.UTF_8));
+        var mac = Mac.getInstance(algorithm);
+        mac.init(new SecretKeySpec(key, algorithm));
+        String input = base64(header) + "." + base64(payload);
+        byte[] signature = mac.doFinal(input.getBytes(StandardCharsets.US_ASCII));
+        return input + "." + Base64.getUrlEncoder().withoutPadding().encodeToString(signature);
+    }
+
+    private static String base64(String text) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(text.getBytes(StandardCharsets.UTF_8));
     }
 }

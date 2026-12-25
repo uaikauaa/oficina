@@ -93,11 +93,14 @@ jobs:
           ./age/age --version
       - name: Cifrar os tres OCI exatos com chave publica
         env:
-          SCOUT_AGE_RECIPIENT: ${{ vars.SCOUT_AGE_RECIPIENT }}
+          SCOUT_AGE_RECIPIENT: ${{ vars.SCOUT_AGE_RECIPIENT_G20261223 }}
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          [[ "${SCOUT_AGE_RECIPIENT:-}" =~ ^age1[a-z0-9]{50,}$ ]] || { echo '::error::Recipient age ausente ou invalido'; exit 1; }
+          [[ "${SCOUT_AGE_RECIPIENT:-}" =~ ^age1[a-z0-9]{58}$ ]] || { echo '::error::Recipient age ausente ou invalido'; exit 1; }
+          recipient_sha256=$(printf '%s' "$SCOUT_AGE_RECIPIENT" | sha256sum)
+          export SCOUT_AGE_RECIPIENT_SHA256="${recipient_sha256%% *}"
+          [[ "$SCOUT_AGE_RECIPIENT_SHA256" == '23812e4edff4156acda42b81f47b1d5a0ccf5e9f97da628ac4772c488363d03e' ]] || { echo '::error::SHA-256 do recipient G20261223 diverge'; exit 1; }
           for service in backend frontend migrations; do
             "$RUNNER_TEMP/age/age" -r "$SCOUT_AGE_RECIPIENT" -o "$RUNNER_TEMP/$service.oci.tar.age" "$RUNNER_TEMP/release-images/$service-1.oci.tar"
           done
@@ -109,7 +112,8 @@ jobs:
           const release = JSON.parse(fs.readFileSync(path.join(root, 'release-images/release-manifest.json')));
           if (release.sourceSha !== process.env.SOURCE_SHA || release.inputs.platform !== 'linux/amd64' || release.reproduced !== true) throw Error('release identity invalid');
           const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-          const transfer = { repository: process.env.GITHUB_REPOSITORY, sourceSha: release.sourceSha, runId: Number(process.env.GITHUB_RUN_ID), runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT), platform: release.inputs.platform, images: {} };
+          const transfer = { repository: process.env.GITHUB_REPOSITORY, sourceSha: release.sourceSha, runId: Number(process.env.GITHUB_RUN_ID), runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT), platform: release.inputs.platform,
+            ageGeneration: 'G20261223', ageRecipientSha256: process.env.SCOUT_AGE_RECIPIENT_SHA256, images: {} };
           for (const service of ['backend', 'frontend', 'migrations']) {
             const archive = path.join(root, `release-images/${service}-1.oci.tar`);
             const cipher = path.join(root, `${service}.oci.tar.age`);

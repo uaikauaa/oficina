@@ -44,7 +44,7 @@ try {
     for (const base of bases) assert.ok(dockerfile.includes(base), 'Dockerfile/lock mismatch');
     if (service === 'migrations') {
       assert.match(inputs.ubuntuSnapshot, /^\d{8}T\d{6}Z$/);
-      assert.ok(dockerfile.includes(`Snapshot: ${inputs.ubuntuSnapshot}`), 'Ubuntu snapshot/lock mismatch');
+      assert.ok(dockerfile.includes(`URIs: https://snapshot.ubuntu.com/ubuntu/${inputs.ubuntuSnapshot}/`), 'Ubuntu snapshot/lock mismatch');
       for (const [name, version] of Object.entries(inputs.migrationPackages)) {
         assert.ok(dockerfile.includes(`'${name}=${version}'`), `${name} version/lock mismatch`);
       }

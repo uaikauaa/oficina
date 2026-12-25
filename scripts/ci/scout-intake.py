@@ -15,10 +15,19 @@ API = "https://api.github.com"
 MAX_ZIP = 650_000_000
 MAX_FILE = 250_000_000
 FILES = {"transfer-manifest.json", "backend.oci.tar.age", "frontend.oci.tar.age", "migrations.oci.tar.age"}
+AGE_RECIPIENT_SHA256 = {
+    "G20261223": "23812e4edff4156acda42b81f47b1d5a0ccf5e9f97da628ac4772c488363d03e",
+}
 
 
 def fail(message):
     raise SystemExit(message)
+
+
+def require_age_generation(generation):
+    if generation not in ("LEGACY", *AGE_RECIPIENT_SHA256):
+        fail("unsupported owner-approved age generation")
+    return generation
 
 
 def request_json(url, token):
@@ -32,6 +41,7 @@ def preflight(event, token, repo):
             or os.environ.get("GITHUB_REF") != "refs/heads/main" or os.environ.get("GITHUB_ACTOR") != "uaikauaa"
             or os.environ.get("GITHUB_TRIGGERING_ACTOR") != "uaikauaa"):
         fail("trusted scanner must be manually dispatched from main")
+    generation = require_age_generation(event.get("inputs", {}).get("approved_age_generation", "LEGACY"))
     attempt_text = os.environ.get("GITHUB_RUN_ATTEMPT", "")
     if not attempt_text.isascii() or not attempt_text.isdecimal() or int(attempt_text) < 1:
         fail("trusted run attempt invalid")
@@ -112,7 +122,10 @@ def preflight(event, token, repo):
     if (artifact_run.get("id") != run_id or artifact_run.get("repository_id") != repository["id"]
             or artifact_run.get("head_repository_id") != repository["id"] or artifact_run.get("head_sha") != source_sha):
         fail("artifact source identity mismatch")
-    return {"repository": repo, "sourceSha": source_sha, "approvedWorkflowBlob": approved_blob, "runId": run_id, "runAttempt": attempt, "artifactId": matches[0]["id"], "artifactName": name, "event": run["event"]}
+    return {"repository": repo, "sourceSha": source_sha, "approvedWorkflowBlob": approved_blob,
+            "runId": run_id, "runAttempt": attempt, "artifactId": matches[0]["id"], "artifactName": name,
+            "event": run["event"], "ageGeneration": generation,
+            "ageRecipientSha256": AGE_RECIPIENT_SHA256.get(generation)}
 
 
 class SafeRedirect(urllib.request.HTTPRedirectHandler):
@@ -179,9 +192,18 @@ def extract_zip(zip_path, destination, context):
         expected = item.get("cipherSha256", "")
         if not digest.startswith("sha256:") or len(digest) != 71 or len(expected) != 64:
             fail("transfer digest invalid")
-        actual = hashlib.file_digest((destination / f"{service}.oci.tar.age").open("rb"), "sha256").hexdigest()
+        with (destination / f"{service}.oci.tar.age").open("rb") as source:
+            actual = hashlib.file_digest(source, "sha256").hexdigest()
         if actual != expected:
             fail("encrypted OCI checksum mismatch")
+    generation = require_age_generation(context.get("ageGeneration", "LEGACY"))
+    if generation == "LEGACY":
+        if "ageGeneration" in manifest or "ageRecipientSha256" in manifest:
+            fail("legacy transfer manifest must omit age generation metadata")
+    elif manifest.get("ageGeneration") != generation:
+        fail("transfer manifest age generation mismatch")
+    elif manifest.get("ageRecipientSha256") != AGE_RECIPIENT_SHA256[generation]:
+        fail("transfer manifest age recipient checksum mismatch")
 
 
 if __name__ == "__main__":
@@ -193,6 +215,10 @@ if __name__ == "__main__":
     elif mode == "download":
         context = json.loads(Path(sys.argv[2]).read_text())
         download_and_extract(context, os.environ["GH_TOKEN"], Path(sys.argv[3]))
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+            print(f"age_generation={context['ageGeneration']}", file=output)
+            if context["ageRecipientSha256"] is not None:
+                print(f"age_recipient_sha256={context['ageRecipientSha256']}", file=output)
     elif mode == "test-extract":
         context = json.loads(Path(sys.argv[2]).read_text())
         target = Path(sys.argv[4]); target.mkdir(mode=0o700, parents=True, exist_ok=False)
