@@ -15,4 +15,3 @@ O workflow altera somente uma chamada ao coletor. O pin upload-artifact da main 
 O artefato 18010383989 expira em 04/01/2027 às 00:48:33 UTC. Enquanto disponível, a main nova poderá auditar exatamente as mesmas OCI, após nova conferência. Se expirar, a cópia cifrada privada preserva a evidência, mas o preflight atual não aceita sua substituição por upload manual. Uma nova CI exige autorização explícita e novos run/attempt/artifact/digests. A semente do frontend também exige revalidação. Nenhuma CI deve ser repetida automaticamente.
 
 Alterar a main poderá exigir atualizar a base do PR #43 e executar a CI novamente em momento autorizado. A proposta de hardening não altera sua branch ou seu SHA.
-

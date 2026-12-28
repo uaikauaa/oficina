@@ -214,4 +214,3 @@ if __name__ == "__main__":
     identity = json.loads(identity_path.read_text())
     identity["directedEvidence"] = collect(root, identity)
     identity_path.write_text(json.dumps(identity, sort_keys=True) + "\n")
-
