@@ -106,6 +106,24 @@ class EvidenceTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 report.write_report(root / "oversize.json", {"data": "x" * 4_000_000})
 
+    def test_diff_id_tampering_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            identity = self.fixture(root)
+            blobs = root / "blobs/sha256"
+            manifest = json.loads((blobs / identity["manifestDigest"][7:]).read_text())
+            config = json.loads((blobs / identity["configDigest"][7:]).read_text())
+            config["rootfs"]["diff_ids"][0] = "sha256:" + "0" * 64
+            raw = json.dumps(config).encode()
+            digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+            (blobs / digest[7:]).write_bytes(raw)
+            manifest["config"].update(digest=digest, size=len(raw))
+            raw = json.dumps(manifest).encode()
+            manifest_digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+            (blobs / manifest_digest[7:]).write_bytes(raw)
+            with self.assertRaises(ValueError):
+                evidence.collect(root, identity | {"manifestDigest": manifest_digest, "configDigest": digest})
+
     def test_links_are_confined_to_allowed_targets(self):
         target = {"kind": "file", "sha256": "a" * 64, "size": 10}
         files = {"bin/busybox": target, "usr/bin/uniq": {"kind": "sym", "target": "/bin/busybox"}}
