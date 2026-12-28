@@ -20,7 +20,7 @@ report = module("directed_report", "scout-report.py")
 
 
 class EvidenceTest(unittest.TestCase):
-    def fixture(self, root):
+    def fixture(self, root, removal="bin/.wh.coreutils"):
         blobs = root / "blobs/sha256"
         blobs.mkdir(parents=True)
         def store(raw):
@@ -31,7 +31,7 @@ class EvidenceTest(unittest.TestCase):
         filesystem = {}
         for files in (
             {"bin/coreutils": b"synthetic GNU", "app/app.jar": b"jar", "private/secret": b"DO_NOT_EXPORT"},
-            {"bin/.wh.coreutils": b"", "opt/oficina/fonts/fontconfig.properties": b"private config"},
+            {removal: b"", "opt/oficina/fonts/fontconfig.properties": b"private config"},
         ):
             stream = io.BytesIO()
             with tarfile.open(fileobj=stream, mode="w") as archive:
@@ -144,6 +144,55 @@ class EvidenceTest(unittest.TestCase):
                                   {}, {}, {"inputs": {"dispositions": ""}})
                 self.assertEqual(json.loads(destination.read_text())["dispositions"], [])
 
+
+
+    def test_intermediate_symlink_never_reports_false_absence(self):
+        item = {"kind": "file", "sha256": "a" * 64, "size": 12}
+        for link in ("/lib", "../lib"):
+            filesystem = {"usr/lib": {"kind": "sym", "target": link},
+                          "lib/libexpat.so.1": item}
+            self.assertEqual(evidence.fs.resolve_path(filesystem, "usr/lib/libexpat.so.1")[1], item)
+            # The discovered target is outside the closed whitelist.
+            with self.assertRaises(ValueError):
+                evidence.records(filesystem)
+
+    def test_allowed_intermediate_absolute_and_relative_links(self):
+        item = {"kind": "file", "sha256": "a" * 64, "size": 12}
+        for link in ("/bin", "../bin"):
+            filesystem = {"usr/bin": {"kind": "sym", "target": link},
+                          "bin/uniq": {"kind": "sym", "target": "busybox"},
+                          "bin/unexpand": {"kind": "sym", "target": "busybox"},
+                          "bin/busybox": item}
+            self.assertEqual(evidence.records(filesystem)["uniq"]["target"], "busybox")
+
+    def test_broken_intermediate_link_and_cycles_fail_closed(self):
+        for target in ("/missing", "/usr/lib", "../../../escape"):
+            with self.assertRaises(ValueError):
+                evidence.records({"usr/lib": {"kind": "sym", "target": target}})
+        self.assertEqual(evidence.records({})["expat"], {"state": "absent"})
+        with self.assertRaises(ValueError):
+            evidence.records({"usr/lib/libexpat.so.1": {"kind": "sym", "target": "/missing"}})
+
+    def test_direct_and_ancestor_whiteouts_have_distinct_records(self):
+        before = evidence.records({"bin/coreutils": {"kind": "file", "sha256": "a" * 64, "size": 1}})
+        direct, indirect = evidence.whiteout_labels("bin/.wh.coreutils", before)
+        self.assertIn("coreutils", direct)
+        self.assertNotIn("coreutils", indirect)
+        direct, indirect = evidence.whiteout_labels(".wh.bin", before)
+        self.assertNotIn("coreutils", direct)
+        self.assertIn("coreutils", indirect)
+        direct, indirect = evidence.whiteout_labels("bin/.wh..wh..opq", before)
+        self.assertNotIn("coreutils", direct)
+        self.assertIn("coreutils", indirect)
+        self.assertEqual(evidence.whiteout_labels("private/.wh.secret", before), ([], []))
+        for marker, field in (("bin/.wh.coreutils", "whiteouts"), (".wh.bin", "ancestorWhiteouts"),
+                              ("bin/.wh..wh..opq", "ancestorWhiteouts")):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                identity = self.fixture(root, removal=marker)
+                value = evidence.collect(root, identity)
+                self.assertEqual(value["files"]["coreutils"], {"state": "absent"})
+                self.assertIn("coreutils", value["history"][1][field])
 
 if __name__ == "__main__":
     unittest.main()

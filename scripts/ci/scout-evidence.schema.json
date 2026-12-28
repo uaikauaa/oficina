@@ -128,6 +128,57 @@
               ]
             },
             "maxItems": 41
+          },
+          "ancestorWhiteouts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 100,
+              "enum": [
+                "app.jar",
+                "font.configuration",
+                "font.hashes",
+                "expat",
+                "expat.base",
+                "expat.updated",
+                "fontconfig",
+                "fontconfig.binary",
+                "coreutils",
+                "uniq",
+                "unexpand",
+                "chroot",
+                "busybox",
+                "semver.bundle",
+                "font.DejaVuMathTeXGyre",
+                "font.DejaVuSans",
+                "font.DejaVuSans-Bold",
+                "font.DejaVuSans-BoldOblique",
+                "font.DejaVuSans-ExtraLight",
+                "font.DejaVuSans-Oblique",
+                "font.DejaVuSansCondensed",
+                "font.DejaVuSansCondensed-Bold",
+                "font.DejaVuSansCondensed-BoldOblique",
+                "font.DejaVuSansCondensed-Oblique",
+                "font.DejaVuSansMono",
+                "font.DejaVuSansMono-Bold",
+                "font.DejaVuSansMono-BoldOblique",
+                "font.DejaVuSansMono-Oblique",
+                "font.DejaVuSerif",
+                "font.DejaVuSerif-Bold",
+                "font.DejaVuSerif-BoldItalic",
+                "font.DejaVuSerif-Italic",
+                "font.DejaVuSerifCondensed",
+                "font.DejaVuSerifCondensed-Bold",
+                "font.DejaVuSerifCondensed-BoldItalic",
+                "font.DejaVuSerifCondensed-Italic",
+                "semver.consumer.0",
+                "semver.consumer.1",
+                "semver.consumer.2",
+                "semver.consumer.3",
+                "semver.consumer.4"
+              ]
+            },
+            "maxItems": 41
           }
         },
         "required": [

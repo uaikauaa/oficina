@@ -70,15 +70,34 @@ def records(filesystem):
     result = {}
     allowed_targets = set(PATHS.values())
     for label, path in PATHS.items():
-        if path not in filesystem:
+        target, item = fs.resolve_path(filesystem, path, missing_ok=True)
+        if item is None:
             result[label] = {"state": "absent"}
             continue
-        target, item = fs.resolve_path(filesystem, path)
         if target not in allowed_targets or item["kind"] != "file":
             fail()
         result[label] = {"state": "file", "target": next(k for k, v in PATHS.items() if v == target),
                          "sha256": item["sha256"], "size": item["size"]}
     return result
+
+
+def whiteout_labels(path, previous):
+    """Return only allowed labels, distinguishing direct and ancestor removals."""
+    parent, _, name = path.rpartition("/")
+    opaque = name == ".wh..wh..opq"
+    if not name.startswith(".wh."):
+        return [], []
+    removed = parent if opaque else "/".join(filter(None, (parent, name[4:])))
+    direct, indirect = [], []
+    for label, allowed in PATHS.items():
+        paths = {allowed}
+        if previous[label]["state"] == "file":
+            paths.add(PATHS[previous[label]["target"]])
+        if not opaque and removed in paths:
+            direct.append(label)
+        elif any(value.startswith(removed + "/") for value in paths):
+            indirect.append(label)
+    return direct, indirect
 
 
 def collect(root, identity):
@@ -110,6 +129,7 @@ def collect(root, identity):
             fail()
         file = blob(root, layer)
         # Inspect tar data only. No image entrypoint or code is executed.
+        previous = records(filesystem)
         count += fs.read_layer(file, media.endswith("+gzip"), filesystem)
         if count > fs.MAX_MEMBERS:
             fail()
@@ -124,15 +144,14 @@ def collect(root, identity):
             if "sha256:" + h.hexdigest() != diff:
                 fail()
             whiteouts = []
+            ancestor_whiteouts = []
             for member in archive:
                 path = fs.safe_path(member.name)
-                for label, allowed in PATHS.items():
-                    parent = str(Path(allowed).parent).replace("\\", "/")
-                    marker = parent + "/.wh." + Path(allowed).name
-                    opaque = path.endswith("/.wh..wh..opq") and allowed.startswith(path[:-len(".wh..wh..opq")])
-                    if path == marker or opaque:
-                        whiteouts.append(label)
-        history.append({"layer": index, "files": records(filesystem), "whiteouts": sorted(set(whiteouts))})
+                direct, indirect = whiteout_labels(path, previous)
+                whiteouts.extend(direct)
+                ancestor_whiteouts.extend(indirect)
+        history.append({"layer": index, "files": records(filesystem), "whiteouts": sorted(set(whiteouts)),
+                        "ancestorWhiteouts": sorted(set(ancestor_whiteouts))})
         descriptors.append({"digest": layer["digest"], "size": layer["size"], "mediaType": media, "diffId": diff})
     packages = None
     if "lib/apk/db/installed" in filesystem:
@@ -145,10 +164,10 @@ def collect(root, identity):
             packages[name] = version
     versions = {}
     for name, path in VERSIONS.items():
-        if path not in filesystem:
+        _, item = fs.resolve_path(filesystem, path, missing_ok=True)
+        if item is None:
             versions[name] = None
             continue
-        _, item = fs.resolve_path(filesystem, path)
         if item["kind"] != "file" or item["content"] is None:
             fail()
         version = json.loads(item["content"]).get("version")
