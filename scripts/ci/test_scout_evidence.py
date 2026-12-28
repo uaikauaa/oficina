@@ -58,6 +58,9 @@ class EvidenceTest(unittest.TestCase):
             root = Path(tmp)
             identity = self.fixture(root)
             value = evidence.collect(root, identity)
+            inconclusive = copy.deepcopy(value)
+            inconclusive["files"]["expat"] = {"state": "inconclusive"}
+            evidence.validate(inconclusive)
             self.assertEqual(value, evidence.collect(root, identity))
             self.assertEqual(value["files"]["coreutils"], {"state": "absent"})
             self.assertEqual(value["history"][0]["files"]["coreutils"]["state"], "file")

@@ -299,7 +299,7 @@
       "properties": {
         "state": {
           "type": "string",
-          "maxLength": 10,
+          "maxLength": 12,
           "enum": [
             "absent",
             "file",
