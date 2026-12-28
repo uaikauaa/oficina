@@ -85,7 +85,7 @@ def validate_hierarchy(filesystem):
                 fail("OCI path has non-directory ancestor")
 
 
-def resolve_path(filesystem, path):
+def resolve_path(filesystem, path, missing_ok=False):
     """Resolve symlinks at every component, inside the image only."""
     remaining = safe_path(path).split("/")
     current = []
@@ -110,6 +110,8 @@ def resolve_path(filesystem, path):
             remaining = target.split("/") + remaining
             current = [] if target.startswith("/") else current[:-1]
         elif entry is None and not any(name.startswith(candidate + "/") for name in filesystem):
+            if missing_ok and hops == 0:
+                return None, None
             fail("OCI link target is missing")
         elif entry is not None and entry["kind"] != "dir" and remaining:
             fail("OCI link path crosses non-directory")
