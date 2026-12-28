@@ -1,0 +1,492 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1
+    },
+    "manifestDigest": {
+      "type": "string",
+      "maxLength": 71,
+      "pattern": "sha256:[0-9a-f]{64}"
+    },
+    "configDigest": {
+      "type": "string",
+      "maxLength": 71,
+      "pattern": "sha256:[0-9a-f]{64}"
+    },
+    "filesystemSha256": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "[0-9a-f]{64}"
+    },
+    "layers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "type": "string",
+            "maxLength": 71,
+            "pattern": "sha256:[0-9a-f]{64}"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 700000000
+          },
+          "mediaType": {
+            "type": "string",
+            "maxLength": 80,
+            "enum": [
+              "application/vnd.oci.image.layer.v1.tar+gzip",
+              "application/vnd.oci.image.layer.v1.tar"
+            ]
+          },
+          "diffId": {
+            "type": "string",
+            "maxLength": 71,
+            "pattern": "sha256:[0-9a-f]{64}"
+          }
+        },
+        "required": [
+          "digest",
+          "size",
+          "mediaType",
+          "diffId"
+        ]
+      },
+      "maxItems": 64
+    },
+    "files": {
+      "$ref": "#/$defs/files"
+    },
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "layer": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "files": {
+            "$ref": "#/$defs/files"
+          },
+          "whiteouts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 100,
+              "enum": [
+                "app.jar",
+                "font.configuration",
+                "font.hashes",
+                "expat",
+                "expat.base",
+                "expat.updated",
+                "fontconfig",
+                "fontconfig.binary",
+                "coreutils",
+                "uniq",
+                "unexpand",
+                "chroot",
+                "busybox",
+                "semver.bundle",
+                "font.DejaVuMathTeXGyre",
+                "font.DejaVuSans",
+                "font.DejaVuSans-Bold",
+                "font.DejaVuSans-BoldOblique",
+                "font.DejaVuSans-ExtraLight",
+                "font.DejaVuSans-Oblique",
+                "font.DejaVuSansCondensed",
+                "font.DejaVuSansCondensed-Bold",
+                "font.DejaVuSansCondensed-BoldOblique",
+                "font.DejaVuSansCondensed-Oblique",
+                "font.DejaVuSansMono",
+                "font.DejaVuSansMono-Bold",
+                "font.DejaVuSansMono-BoldOblique",
+                "font.DejaVuSansMono-Oblique",
+                "font.DejaVuSerif",
+                "font.DejaVuSerif-Bold",
+                "font.DejaVuSerif-BoldItalic",
+                "font.DejaVuSerif-Italic",
+                "font.DejaVuSerifCondensed",
+                "font.DejaVuSerifCondensed-Bold",
+                "font.DejaVuSerifCondensed-BoldItalic",
+                "font.DejaVuSerifCondensed-Italic",
+                "semver.consumer.0",
+                "semver.consumer.1",
+                "semver.consumer.2",
+                "semver.consumer.3",
+                "semver.consumer.4"
+              ]
+            },
+            "maxItems": 41
+          }
+        },
+        "required": [
+          "layer",
+          "files",
+          "whiteouts"
+        ]
+      },
+      "maxItems": 64
+    },
+    "packages": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "libexpat": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 80,
+          "pattern": "[0-9][0-9A-Za-z.+:~_-]{0,79}"
+        },
+        "fontconfig": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 80,
+          "pattern": "[0-9][0-9A-Za-z.+:~_-]{0,79}"
+        },
+        "coreutils": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 80,
+          "pattern": "[0-9][0-9A-Za-z.+:~_-]{0,79}"
+        },
+        "busybox": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 80,
+          "pattern": "[0-9][0-9A-Za-z.+:~_-]{0,79}"
+        },
+        "musl": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 80,
+          "pattern": "[0-9][0-9A-Za-z.+:~_-]{0,79}"
+        }
+      },
+      "required": [
+        "libexpat",
+        "fontconfig",
+        "coreutils",
+        "busybox",
+        "musl"
+      ]
+    },
+    "versions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 80,
+          "pattern": "[0-9][0-9A-Za-z.+:~_-]{0,79}"
+        },
+        "semver": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 80,
+          "pattern": "[0-9][0-9A-Za-z.+:~_-]{0,79}"
+        },
+        "sharp.semver": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 80,
+          "pattern": "[0-9][0-9A-Za-z.+:~_-]{0,79}"
+        }
+      },
+      "required": [
+        "next",
+        "semver",
+        "sharp.semver"
+      ]
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "manifestDigest",
+    "configDigest",
+    "filesystemSha256",
+    "layers",
+    "files",
+    "history",
+    "packages",
+    "versions"
+  ],
+  "$defs": {
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "type": "string",
+          "maxLength": 10,
+          "enum": [
+            "absent",
+            "file"
+          ]
+        },
+        "target": {
+          "type": "string",
+          "maxLength": 100,
+          "enum": [
+            "app.jar",
+            "font.configuration",
+            "font.hashes",
+            "expat",
+            "expat.base",
+            "expat.updated",
+            "fontconfig",
+            "fontconfig.binary",
+            "coreutils",
+            "uniq",
+            "unexpand",
+            "chroot",
+            "busybox",
+            "semver.bundle",
+            "font.DejaVuMathTeXGyre",
+            "font.DejaVuSans",
+            "font.DejaVuSans-Bold",
+            "font.DejaVuSans-BoldOblique",
+            "font.DejaVuSans-ExtraLight",
+            "font.DejaVuSans-Oblique",
+            "font.DejaVuSansCondensed",
+            "font.DejaVuSansCondensed-Bold",
+            "font.DejaVuSansCondensed-BoldOblique",
+            "font.DejaVuSansCondensed-Oblique",
+            "font.DejaVuSansMono",
+            "font.DejaVuSansMono-Bold",
+            "font.DejaVuSansMono-BoldOblique",
+            "font.DejaVuSansMono-Oblique",
+            "font.DejaVuSerif",
+            "font.DejaVuSerif-Bold",
+            "font.DejaVuSerif-BoldItalic",
+            "font.DejaVuSerif-Italic",
+            "font.DejaVuSerifCondensed",
+            "font.DejaVuSerifCondensed-Bold",
+            "font.DejaVuSerifCondensed-BoldItalic",
+            "font.DejaVuSerifCondensed-Italic",
+            "semver.consumer.0",
+            "semver.consumer.1",
+            "semver.consumer.2",
+            "semver.consumer.3",
+            "semver.consumer.4"
+          ]
+        },
+        "sha256": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "[0-9a-f]{64}"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 700000000
+        }
+      },
+      "required": [
+        "state"
+      ]
+    },
+    "files": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "app.jar": {
+          "$ref": "#/$defs/record"
+        },
+        "font.configuration": {
+          "$ref": "#/$defs/record"
+        },
+        "font.hashes": {
+          "$ref": "#/$defs/record"
+        },
+        "expat": {
+          "$ref": "#/$defs/record"
+        },
+        "expat.base": {
+          "$ref": "#/$defs/record"
+        },
+        "expat.updated": {
+          "$ref": "#/$defs/record"
+        },
+        "fontconfig": {
+          "$ref": "#/$defs/record"
+        },
+        "fontconfig.binary": {
+          "$ref": "#/$defs/record"
+        },
+        "coreutils": {
+          "$ref": "#/$defs/record"
+        },
+        "uniq": {
+          "$ref": "#/$defs/record"
+        },
+        "unexpand": {
+          "$ref": "#/$defs/record"
+        },
+        "chroot": {
+          "$ref": "#/$defs/record"
+        },
+        "busybox": {
+          "$ref": "#/$defs/record"
+        },
+        "semver.bundle": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuMathTeXGyre": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSans": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSans-Bold": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSans-BoldOblique": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSans-ExtraLight": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSans-Oblique": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSansCondensed": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSansCondensed-Bold": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSansCondensed-BoldOblique": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSansCondensed-Oblique": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSansMono": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSansMono-Bold": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSansMono-BoldOblique": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSansMono-Oblique": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSerif": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSerif-Bold": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSerif-BoldItalic": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSerif-Italic": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSerifCondensed": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSerifCondensed-Bold": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSerifCondensed-BoldItalic": {
+          "$ref": "#/$defs/record"
+        },
+        "font.DejaVuSerifCondensed-Italic": {
+          "$ref": "#/$defs/record"
+        },
+        "semver.consumer.0": {
+          "$ref": "#/$defs/record"
+        },
+        "semver.consumer.1": {
+          "$ref": "#/$defs/record"
+        },
+        "semver.consumer.2": {
+          "$ref": "#/$defs/record"
+        },
+        "semver.consumer.3": {
+          "$ref": "#/$defs/record"
+        },
+        "semver.consumer.4": {
+          "$ref": "#/$defs/record"
+        }
+      },
+      "required": [
+        "app.jar",
+        "font.configuration",
+        "font.hashes",
+        "expat",
+        "expat.base",
+        "expat.updated",
+        "fontconfig",
+        "fontconfig.binary",
+        "coreutils",
+        "uniq",
+        "unexpand",
+        "chroot",
+        "busybox",
+        "semver.bundle",
+        "font.DejaVuMathTeXGyre",
+        "font.DejaVuSans",
+        "font.DejaVuSans-Bold",
+        "font.DejaVuSans-BoldOblique",
+        "font.DejaVuSans-ExtraLight",
+        "font.DejaVuSans-Oblique",
+        "font.DejaVuSansCondensed",
+        "font.DejaVuSansCondensed-Bold",
+        "font.DejaVuSansCondensed-BoldOblique",
+        "font.DejaVuSansCondensed-Oblique",
+        "font.DejaVuSansMono",
+        "font.DejaVuSansMono-Bold",
+        "font.DejaVuSansMono-BoldOblique",
+        "font.DejaVuSansMono-Oblique",
+        "font.DejaVuSerif",
+        "font.DejaVuSerif-Bold",
+        "font.DejaVuSerif-BoldItalic",
+        "font.DejaVuSerif-Italic",
+        "font.DejaVuSerifCondensed",
+        "font.DejaVuSerifCondensed-Bold",
+        "font.DejaVuSerifCondensed-BoldItalic",
+        "font.DejaVuSerifCondensed-Italic",
+        "semver.consumer.0",
+        "semver.consumer.1",
+        "semver.consumer.2",
+        "semver.consumer.3",
+        "semver.consumer.4"
+      ]
+    }
+  }
+}
