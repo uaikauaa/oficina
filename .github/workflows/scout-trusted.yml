@@ -112,6 +112,7 @@ jobs:
           for service in backend frontend migrations; do
             python3 scripts/ci/scout-oci.py "$RUNNER_TEMP/scout-input" "$service" "$RUNNER_TEMP/scout-input/$service.oci.tar" "$RUNNER_TEMP/scout-input/oci-$service" > "$RUNNER_TEMP/scout-input/identity-$service.json"
             python3 scripts/ci/scout-filesystem.py "$RUNNER_TEMP/scout-input/oci-$service" "$RUNNER_TEMP/scout-input/identity-$service.json"
+            python3 scripts/ci/scout-evidence.py "$RUNNER_TEMP/scout-input/oci-$service" "$RUNNER_TEMP/scout-input/identity-$service.json"
             rm -f "$RUNNER_TEMP/scout-input/$service.oci.tar"
           done
       - name: Autenticar APKs oficiais e comparar binarios Alpine sem executar OCI

@@ -2,6 +2,7 @@
 """Bind Scout findings and optional owner dispositions to one exact source run."""
 
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,26 @@ def fail(message):
 
 def load(path):
     return json.loads(Path(path).read_text())
+
+
+def validate_directed(identity):
+    if "directedEvidence" not in identity:
+        return
+    spec = importlib.util.spec_from_file_location("report_evidence", Path(__file__).with_name("scout-evidence.py"))
+    evidence = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(evidence)
+    value = identity["directedEvidence"]
+    evidence.validate(value)
+    for field in ("manifestDigest", "configDigest", "filesystemSha256"):
+        if value[field] != identity[field]:
+            fail("directed evidence identity mismatch")
+
+
+def write_report(path, output):
+    data = json.dumps(output, indent=2, sort_keys=True) + "\n"
+    if len(data.encode()) > 4_000_000:
+        fail("sanitized report exceeds size limit")
+    Path(path).write_text(data)
 
 
 def check_alpine_sbom(service, identity, packages):
@@ -111,6 +132,7 @@ def collect(root, context, transfer):
         sbom = load(root / f"scout-{service}.sbom.json")
         sarif = load(root / f"scout-{service}.sarif.json")
         identity = load(root / f"identity-{service}.json")
+        validate_directed(identity)
         item = transfer["images"][service]
         if identity["manifestDigest"] != item["manifestDigest"] or identity["tarSha256"] != item["tarSha256"]:
             fail(f"{service}: OCI identity mismatch")
@@ -243,8 +265,8 @@ if __name__ == "__main__":
     event = load(os.environ["GITHUB_EVENT_PATH"])
     reports, flagged = collect(root, context, transfer)
     output = {"context": context, "scanner": "Docker Scout 1.29.0", "reports": reports, "dispositions": [], "reviewActor": None}
-    Path(sys.argv[3]).write_text(json.dumps(output, indent=2, sort_keys=True) + "\n")
+    write_report(sys.argv[3], output)
     dispositions = review(flagged, context, transfer, event)
     output["dispositions"] = dispositions
     output["reviewActor"] = os.environ.get("GITHUB_ACTOR") if dispositions else None
-    Path(sys.argv[3]).write_text(json.dumps(output, indent=2, sort_keys=True) + "\n")
+    write_report(sys.argv[3], output)
