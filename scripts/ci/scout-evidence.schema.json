@@ -302,7 +302,8 @@
           "maxLength": 10,
           "enum": [
             "absent",
-            "file"
+            "file",
+            "inconclusive"
           ]
         },
         "target": {

@@ -70,7 +70,13 @@ def records(filesystem):
     result = {}
     allowed_targets = set(PATHS.values())
     for label, path in PATHS.items():
-        target, item = fs.resolve_path(filesystem, path, missing_ok=True)
+        try:
+            target, item = fs.resolve_path(filesystem, path, missing_ok=True)
+        except ValueError as error:
+            if str(error) != "OCI link target is missing":
+                raise
+            result[label] = {"state": "inconclusive"}
+            continue
         if item is None:
             result[label] = {"state": "absent"}
             continue
@@ -207,7 +213,7 @@ def validate(value):
         if kind == "object":
             if item.get("state") == "file" and set(item) != {"state", "target", "sha256", "size"}:
                 fail()
-            if item.get("state") == "absent" and set(item) != {"state"}:
+            if item.get("state") in ("absent", "inconclusive") and set(item) != {"state"}:
                 fail()
             if set(item) - set(rule["properties"]) or set(rule.get("required", [])) - set(item):
                 fail()

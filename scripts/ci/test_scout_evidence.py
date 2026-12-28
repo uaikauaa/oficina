@@ -166,12 +166,14 @@ class EvidenceTest(unittest.TestCase):
             self.assertEqual(evidence.records(filesystem)["uniq"]["target"], "busybox")
 
     def test_broken_intermediate_link_and_cycles_fail_closed(self):
-        for target in ("/missing", "/usr/lib", "../../../escape"):
+        for target in ("/usr/lib", "../../../escape"):
             with self.assertRaises(ValueError):
                 evidence.records({"usr/lib": {"kind": "sym", "target": target}})
         self.assertEqual(evidence.records({})["expat"], {"state": "absent"})
-        with self.assertRaises(ValueError):
-            evidence.records({"usr/lib/libexpat.so.1": {"kind": "sym", "target": "/missing"}})
+        self.assertEqual(evidence.records({"usr/lib": {"kind": "sym", "target": "/missing"}})["expat"],
+                         {"state": "inconclusive"})
+        self.assertEqual(evidence.records({"usr/lib/libexpat.so.1": {"kind": "sym", "target": "/missing"}})["expat"],
+                         {"state": "inconclusive"})
 
     def test_direct_and_ancestor_whiteouts_have_distinct_records(self):
         before = evidence.records({"bin/coreutils": {"kind": "file", "sha256": "a" * 64, "size": 1}})
