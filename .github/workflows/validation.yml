@@ -123,7 +123,7 @@ jobs:
           fs.writeFileSync(path.join(root, 'transfer-manifest.json'), JSON.stringify(transfer, null, 2) + '\n');
           NODE
       - name: Preservar OCI exclusivamente cifrados para scanner confiavel
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: scout-oci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
@@ -141,7 +141,7 @@ jobs:
         run: node scripts/ci/summarize-artifacts.mjs image-audit "$RUNNER_TEMP/image-audit-summary.json"
       - name: Preservar relatorio sanitizado do SHA
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: image-audit-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
@@ -185,7 +185,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Baixar artefato auditado do mesmo SHA
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: image-audit-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/audited-images
@@ -338,7 +338,7 @@ jobs:
         run: node scripts/ci/summarize-artifacts.mjs playwright "$RUNNER_TEMP/playwright-summary.json"
       - name: Guardar resumo de falha
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: playwright-evidencias
           path: |
