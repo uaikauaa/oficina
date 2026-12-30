@@ -54,7 +54,7 @@ class SarifDiagnosticTest(unittest.TestCase):
         self.assertEqual(results, [{"ruleId": CVE, "ruleIndex": 0}])
 
     def test_non_cve_public_identifiers_remain_rejected(self):
-        for value in ("GHSA-abcd-efgh-1234", "ALPINE-12345"):
+        for value in ("GHSA-cfgh-jmpq-2345", "ALPINE-12345"):
             with self.subTest(value=value):
                 data = document()
                 data["runs"][0]["tool"]["driver"]["rules"][0]["id"] = value
@@ -94,7 +94,7 @@ class SarifDiagnosticTest(unittest.TestCase):
         self.assertEqual(issue["identifier"]["publicId"], CVE)
 
     def test_duplicate_and_nonobject_rules_and_results(self):
-        for value in (CVE, "GHSA-abcd-efgh-1234"):
+        for value in (CVE, "GHSA-cfgh-jmpq-2345"):
             data = document()
             data["runs"][0]["tool"]["driver"]["rules"][0]["id"] = value
             data["runs"][0]["tool"]["driver"]["rules"] *= 2
@@ -190,7 +190,7 @@ class SarifDiagnosticTest(unittest.TestCase):
 
     def test_diagnostic_never_exports_injected_identifier_messages_or_paths(self):
         for value in ("secret-value\n::warning::injected /private/key", "CVE-2099-0001\nsecret",
-                      "GHSA-abcd-efgh-1234/token", "\ud800", "secret" * 100):
+                      "GHSA-cfgh-jmpq-2345/invalid-suffix", "GHSA-abcd-efgh-1234", "\ud800", "secret" * 100):
             data = document()
             data["runs"][0]["results"][0]["ruleId"] = value
             service = self.rejected(data, "RESULT_ID_NOT_CVE" if len(value) <= sarif.MAX_ID else "RESULT_ID_TOO_LONG")
@@ -271,8 +271,8 @@ class CollectorIntegrationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             fixture(root)
-            ids = {"backend": ["GHSA-abcd-efgh-1111", "GHSA-abcd-efgh-2222", "GHSA-abcd-efgh-3333"],
-                   "frontend": ["GHSA-abcd-efgh-4444"]}
+            ids = {"backend": ["GHSA-cfgh-jmpq-2345", "GHSA-cfgh-jmpq-6789", "GHSA-cfgh-jmpq-cfgh"],
+                   "frontend": ["GHSA-cfgh-jmpq-jmpq"]}
             for service, values in ids.items():
                 data = document()
                 original = data["runs"][0]["tool"]["driver"]["rules"][0]

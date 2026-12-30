@@ -11,6 +11,7 @@ Fontes oficiais:
 - [Docker Scout cves](https://docs.docker.com/reference/cli/docker/scout/cves/)
 - [Release 1.29.0](https://github.com/docker/scout-cli/releases/tag/v1.29.0)
 - [SARIF 2.1.0, secoes 3.27.5-3.27.7 e 3.49](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
+- [Formato oficial GHSA](https://docs.github.com/en/code-security/concepts/vulnerability-reporting-and-management/github-advisory-database)
 
 ## Contrato de diagnostico
 
@@ -33,6 +34,7 @@ identifier. Este ultimo contem tipo controlado, comprimento textual ou null,
 SHA-256 textual ou null e publicId ou null. Nenhuma chave adicional e permitida.
 
 `publicId` permite apenas CVE, GHSA e ALPINE nos formatos fechados do modulo.
+GHSA usa somente o alfabeto oficial `23456789cfghjmpqrvwx` nos tres grupos.
 Isso identifica um formato publico, sem afirmar que o advisory existe. GHSA e
 ALPINE continuam rejeitados pelo gate. Outros valores nunca sao exportados em
 claro: somente tipo/comprimento/hash. O hash usa UTF-8, com surrogatepass para
