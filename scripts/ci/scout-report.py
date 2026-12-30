@@ -25,6 +25,10 @@ PROTECTED_FINDINGS = {
     "CVE-2026-119586": "sqlite",
 }
 
+_sarif_spec = importlib.util.spec_from_file_location("scout_sarif", Path(__file__).with_name("scout-sarif.py"))
+sarif = importlib.util.module_from_spec(_sarif_spec)
+_sarif_spec.loader.exec_module(sarif)
+
 
 def fail(message):
     raise SystemExit(message)
@@ -125,12 +129,12 @@ def protected_evidence(finding, identity, context):
     return hashlib.sha256(json.dumps(claim, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def collect(root, context, transfer):
+def collect(root, context, transfer, diagnostic_path=None):
     reports = {}
     flagged = {}
+    sarif_errors = []
     for service in SERVICES:
         sbom = load(root / f"scout-{service}.sbom.json")
-        sarif = load(root / f"scout-{service}.sarif.json")
         identity = load(root / f"identity-{service}.json")
         validate_directed(identity)
         item = transfer["images"][service]
@@ -170,16 +174,19 @@ def collect(root, context, transfer):
         package_by_purl = {p.get("purl"): p for p in packages if isinstance(p, dict) and p.get("purl")}
         if len(package_by_purl) != len(packages):
             fail(f"{service}: duplicate package PURL")
-        runs = sarif.get("runs")
-        if not isinstance(runs, list) or len(runs) != 1:
-            fail(f"{service}: SARIF runs invalid")
-        rules = runs[0].get("tool", {}).get("driver", {}).get("rules")
-        results = runs[0].get("results")
-        if not isinstance(rules, list) or not isinstance(results, list):
-            fail(f"{service}: SARIF rules/results missing")
-        rules_by_id = {r.get("id"): r for r in rules}
-        if len(rules_by_id) != len(rules):
-            fail(f"{service}: duplicate SARIF rule")
+        try:
+            document = sarif.load(root / f"scout-{service}.sarif.json", service, identity)
+            rules_by_id, results = sarif.parse(document, service, identity, package_by_purl)
+        except sarif.Rejected as rejected:
+            # Inspect other services only to preserve bounded diagnostics. No partial
+            # inventory or disposition can be returned when any service was rejected.
+            sarif_errors.extend(rejected.services)
+            if diagnostic_path is not None:
+                try:
+                    sarif.write_diagnostic(diagnostic_path, sarif_errors)
+                except (OSError, ValueError):
+                    fail("sanitized SARIF diagnostic could not be stored")
+            continue
         findings = []
         for result in results:
             cve = result.get("ruleId")
@@ -205,6 +212,8 @@ def collect(root, context, transfer):
                         fail("duplicate flagged finding")
                     flagged[key] = finding
         reports[service] = {"identity": identity, "packageCount": len(packages), "packages": [{k: p.get(k) for k in ("type", "name", "version", "purl")} for p in packages], "findings": findings}
+    if sarif_errors:
+        raise sarif.Rejected(sarif_errors)
     return reports, flagged
 
 
@@ -263,7 +272,7 @@ def review(flagged, context, transfer, event):
 if __name__ == "__main__":
     root = Path(sys.argv[1]); context = load(sys.argv[2]); transfer = load(root / "transfer-manifest.json")
     event = load(os.environ["GITHUB_EVENT_PATH"])
-    reports, flagged = collect(root, context, transfer)
+    reports, flagged = collect(root, context, transfer, Path(sys.argv[3]).with_name("scout-diagnostic.json"))
     output = {"context": context, "scanner": "Docker Scout 1.29.0", "reports": reports, "dispositions": [], "reviewActor": None}
     write_report(sys.argv[3], output)
     dispositions = review(flagged, context, transfer, event)

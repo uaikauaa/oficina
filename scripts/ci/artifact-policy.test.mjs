@@ -25,6 +25,7 @@ const expected = {
   'oracle-readiness.yml': {},
   'scout-trusted.yml': {
     'scout-audit/Guardar apenas relatorio sanitizado': ['${{ runner.temp }}/scout-report.json'],
+    'scout-audit/Guardar diagnostico incompleto sanitizado': ['${{ runner.temp }}/scout-diagnostic.json'],
   },
 };
 
@@ -120,6 +121,19 @@ test('ZIP inventory policy rejects unexpected and duplicate members', () => {
     assert.throws(() => validateZipEntries([...allowed, extra], allowed));
   }
   assert.throws(() => validateZipEntries([...allowed, allowed[0]], allowed));
+});
+
+test('incomplete Scout diagnostics have a separate exact-file upload allowlist', () => {
+  const source = readFileSync(new URL('../../.github/workflows/scout-trusted.yml', import.meta.url), 'utf8');
+  const diagnostic = '${{ runner.temp }}/scout-diagnostic.json';
+  validate('scout-trusted.yml', source);
+  for (const forbidden of ['${{ runner.temp }}/scout-input/', '${{ runner.temp }}/*.json',
+    '${{ runner.temp }}/scout-input/scout-backend.sarif.json',
+    '${{ runner.temp }}/scout-input/scout-backend.sbom.json',
+    '${{ runner.temp }}/backend.oci.tar', '${{ runner.temp }}/scout-age-identity']) {
+    assert.throws(() => validate('scout-trusted.yml', source.replace(diagnostic, forbidden)));
+  }
+  assert.doesNotMatch(source, /continue-on-error:/);
 });
 
 test('age producer reads only the versioned recipient and pins its hash before encryption', () => {

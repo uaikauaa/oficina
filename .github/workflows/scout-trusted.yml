@@ -148,6 +148,14 @@ jobs:
           path: ${{ runner.temp }}/scout-report.json
           if-no-files-found: ignore
           retention-days: 7
+      - name: Guardar diagnostico incompleto sanitizado
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scout-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scout-diagnostic.json
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Remover material temporario do runner descartavel
         if: always()
         run: |
