@@ -15,9 +15,10 @@ HELPER = "alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d22
 CDN = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64"
 MAX_APK = 5_000_000
 PACKAGES = {
-    "musl": ("1.2.6-r3", "lib/ld-musl-x86_64.so.1"),
+    "musl": ("1.2.6-r5", "lib/ld-musl-x86_64.so.1"),
     "busybox": ("1.37.0-r35", "bin/busybox"),
 }
+MUSL_REVISIONS = {"1.2.6-r3", "1.2.6-r5"}
 KEYS = {
     "alpine-devel@lists.alpinelinux.org-4a6a0840.rsa.pub": "9c102bcc376af1498d549b77bdbfa815ae86faa1d2d82f040e616b18ef2df2d4",
     "alpine-devel@lists.alpinelinux.org-5261cecb.rsa.pub": "12f899e55a7691225603d6fb3324940fc51cd7f133e7ead788663c2b7eecb00c",
@@ -109,8 +110,8 @@ def verify_keys(directory):
         fail("Alpine verification keys differ from reviewed helper")
 
 
-def verify(directory):
-    for package, (version, _) in PACKAGES.items():
+def verify(directory, packages=PACKAGES):
+    for package, (version, _) in packages.items():
         result = helper(directory, "apk", "verify", f"/proof/{package}-{version}.apk")
         if result.strip() != f"/proof/{package}-{version}.apk: OK":
             fail("APK signature or integrity result invalid")
@@ -121,28 +122,42 @@ def verify(directory):
 
 
 def attest(root, identities):
+    documents = [(path, json.loads(path.read_text())) for path in identities]
+    revisions = set()
+    for _, identity in documents:
+        if (identity.get("service") not in ("backend", "frontend")
+                or identity.get("filesystemInspected") is not True
+                or not re.fullmatch(r"3\.24\.[0-9]+", identity.get("alpineRelease", ""))
+                or identity.get("architecture") != "x86_64"):
+            fail("Alpine identity or filesystem inspection absent")
+        installed = identity.get("apkPackages", {}).get("musl") or {}
+        version = installed.get("V")
+        if type(version) is not str or version not in MUSL_REVISIONS:
+            fail("musl revision not on the reviewed Alpine list")
+        revisions.add(version)
+    if len(revisions) != 1:
+        fail("mixed or missing musl revision in Alpine proof")
+    version = next(iter(revisions))
+    selected = {**PACKAGES, "musl": (version, PACKAGES["musl"][1])}
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
-    packages = {}
-    for package, (version, _) in PACKAGES.items():
-        packages[package] = download(package, version, root)
+    apks = {}
+    for package, (version, _) in selected.items():
+        apks[package] = download(package, version, root)
         (root / "extracted" / package).mkdir(parents=True)
     verify_keys(root)
-    verify(root)
+    verify(root, selected)
     result = {}
-    for package, (version, relative) in PACKAGES.items():
+    for package, (version, relative) in selected.items():
         extracted = root / "extracted" / package / relative
         if (not extracted.is_file() or extracted.is_symlink()
                 or not extracted.resolve().is_relative_to((root / "extracted" / package).resolve())):
             fail("signed APK expected binary absent")
         result[package] = {
-            "version": version, "apkSha256": sha256(packages[package]),
+            "version": version, "apkSha256": sha256(apks[package]),
             "binarySha256": sha256(extracted), "signatureVerified": True,
-            "source": f"{CDN}/{packages[package].name}",
+            "source": f"{CDN}/{apks[package].name}",
         }
-    for identity_path in identities:
-        identity = json.loads(identity_path.read_text())
-        if identity["service"] not in ("backend", "frontend") or not identity.get("filesystemInspected"):
-            fail("Alpine identity or filesystem inspection absent")
+    for _, identity in documents:
         proof = {}
         for package, data in result.items():
             installed = identity["apkPackages"][package]
@@ -152,6 +167,7 @@ def attest(root, identities):
                 fail("final OCI binary differs from signed official APK")
             proof[package] = data
         identity["packageProof"] = {"helper": HELPER, "keySha256": KEYS, "packages": proof}
+    for identity_path, identity in documents:
         identity_path.write_text(json.dumps(identity, sort_keys=True) + "\n")
 
 

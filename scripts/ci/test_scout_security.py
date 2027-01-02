@@ -383,6 +383,7 @@ class ApkProofTest(unittest.TestCase):
             identity_path = p / "identity.json"
             identity = {
                 "service": "backend", "filesystemInspected": True,
+                "alpineRelease": "3.24.3", "architecture": "x86_64",
                 "apkPackages": {
                     "musl": {"P": "musl", "V": "1.2.6-r3", "A": "x86_64", "o": "musl"},
                     "busybox": {"P": "busybox", "V": "1.37.0-r35", "A": "x86_64", "o": "busybox"},
@@ -399,8 +400,8 @@ class ApkProofTest(unittest.TestCase):
                 target.write_bytes(name.encode())
                 return target
 
-            def fake_verify(directory):
-                for name, (_, relative) in apk.PACKAGES.items():
+            def fake_verify(directory, selected):
+                for name, (_, relative) in selected.items():
                     target = directory / "extracted" / name / relative
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(name.encode())
@@ -410,6 +411,21 @@ class ApkProofTest(unittest.TestCase):
                 apk.attest(p / "proof", [identity_path])
             attested = json.loads(identity_path.read_text())
             self.assertTrue(attested["packageProof"]["packages"]["musl"]["signatureVerified"])
+            self.assertEqual(attested["packageProof"]["packages"]["musl"]["version"], "1.2.6-r3")
+            patched = json.loads(json.dumps(identity))
+            patched["apkPackages"]["musl"]["V"] = "1.2.6-r5"
+            identity_path.write_text(json.dumps(patched))
+            with patch.object(apk, "download", side_effect=fake_download), \
+                 patch.object(apk, "verify_keys"), patch.object(apk, "verify", side_effect=fake_verify):
+                apk.attest(p / "r5", [identity_path])
+            self.assertEqual(json.loads(identity_path.read_text())["packageProof"]["packages"]["musl"]["version"],
+                             "1.2.6-r5")
+            patched["apkPackages"]["musl"]["V"] = "1.2.6-r99"
+            identity_path.write_text(json.dumps(patched))
+            with patch.object(apk, "download") as download:
+                with self.assertRaisesRegex(ValueError, "revision not on"):
+                    apk.attest(p / "invalid-revision", [identity_path])
+                download.assert_not_called()
             identity["binaryEvidence"]["musl"]["sha256"] = "0" * 64
             identity_path.write_text(json.dumps(identity))
             with patch.object(apk, "download", side_effect=fake_download), \

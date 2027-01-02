@@ -1,10 +1,14 @@
-FROM node:22-alpine@sha256:fe4f6d74e20370acb04ad889077d14d0f64a9c8ea6a42bc60cddf1e844699914 AS deps
+FROM node:22-alpine@sha256:fe4f6d74e20370acb04ad889077d14d0f64a9c8ea6a42bc60cddf1e844699914 AS patched-base
+RUN apk add --no-cache 'musl=1.2.6-r5' 'musl-utils=1.2.6-r5' \
+    && rm -f /var/log/apk.log
+
+FROM patched-base AS deps
 
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 
-FROM node:22-alpine@sha256:fe4f6d74e20370acb04ad889077d14d0f64a9c8ea6a42bc60cddf1e844699914 AS builder
+FROM patched-base AS builder
 
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -19,7 +23,7 @@ COPY . .
 RUN --mount=type=secret,id=next_actions_key \
     node scripts/build-container.mjs
 
-FROM node:22-alpine@sha256:fe4f6d74e20370acb04ad889077d14d0f64a9c8ea6a42bc60cddf1e844699914 AS runner
+FROM patched-base AS runner
 
 WORKDIR /app
 ENV NODE_ENV=production
