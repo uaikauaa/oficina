@@ -76,7 +76,8 @@ def check_alpine_sbom(service, identity, packages):
 
 def protected_evidence(finding, identity, context):
     """Hash the inspected claim, not a user-supplied evidence filename or digest."""
-    package = PROTECTED_FINDINGS.get(finding["cve"])
+    advisory = finding_id(finding)
+    package = ("musl" if advisory in sarif.PUBLIC_ADVISORIES else PROTECTED_FINDINGS.get(finding["cve"]))
     if package is None:
         return None
     if (finding["service"] == "migrations" or not identity.get("filesystemInspected")
@@ -95,6 +96,8 @@ def protected_evidence(finding, identity, context):
              "apkDatabaseSha256": identity["apkDatabaseSha256"],
              "alpineRelease": identity["alpineRelease"],
              "architecture": identity["architecture"]}
+    if advisory in sarif.PUBLIC_ADVISORIES:
+        claim["publicAdvisory"] = {"id": advisory, **sarif.PUBLIC_ADVISORIES[advisory]}
     if package == "sqlite":
         sqlite_libraries = identity.get("apkPackages", {}).get("sqlite-libs")
         if (finding["packageName"] != "sqlite" or not identity.get("sqliteInspectionComplete")
@@ -129,10 +132,27 @@ def protected_evidence(finding, identity, context):
     return hashlib.sha256(json.dumps(claim, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def finding_id(finding):
+    """Keep the CVE disposition contract unchanged; no implicit CVE alias."""
+    value = finding.get("advisoryId")
+    if value is not None:
+        if (type(value) is not str or value not in sarif.PUBLIC_ADVISORIES
+                or "cve" not in finding or finding["cve"] is not None
+                or finding.get("advisoryNamespace") != sarif.PUBLIC_ADVISORIES[value]["namespace"]
+                or finding.get("aliases") != sarif.PUBLIC_ADVISORIES[value]["aliases"]):
+            fail("public advisory identity mismatch")
+        return value
+    cve = finding.get("cve")
+    if type(cve) is not str or not sarif.CVE.fullmatch(cve) or len(cve) > sarif.MAX_ID:
+        fail("CVE identity mismatch")
+    return cve
+
+
 def collect(root, context, transfer, diagnostic_path=None):
     reports = {}
     flagged = {}
     sarif_errors = []
+    diagnostics = []
     for service in SERVICES:
         sbom = load(root / f"scout-{service}.sbom.json")
         identity = load(root / f"identity-{service}.json")
@@ -176,14 +196,16 @@ def collect(root, context, transfer, diagnostic_path=None):
             fail(f"{service}: duplicate package PURL")
         try:
             document = sarif.load(root / f"scout-{service}.sarif.json", service, identity)
-            rules_by_id, results = sarif.parse(document, service, identity, package_by_purl)
+            rules_by_id, results = sarif.parse(document, service, identity, package_by_purl, diagnostics)
         except sarif.Rejected as rejected:
-            # Inspect other services only to preserve bounded diagnostics. No partial
-            # inventory or disposition can be returned when any service was rejected.
+            # Keep diagnostic-only bounded public records, never an approvable report.
             sarif_errors.extend(rejected.services)
+            for item in rejected.services:
+                if not any(item is saved for saved in diagnostics):
+                    diagnostics.append(item)
             if diagnostic_path is not None:
                 try:
-                    sarif.write_diagnostic(diagnostic_path, sarif_errors)
+                    sarif.write_diagnostic(diagnostic_path, diagnostics)
                 except (OSError, ValueError):
                     fail("sanitized SARIF diagnostic could not be stored")
             continue
@@ -191,7 +213,7 @@ def collect(root, context, transfer, diagnostic_path=None):
         for result in results:
             cve = result.get("ruleId")
             rule = rules_by_id.get(cve)
-            if not CVE.fullmatch(cve or "") or not rule:
+            if not sarif.supported_id(cve) or not rule:
                 fail(f"{service}: invalid SARIF rule")
             severity = rule.get("properties", {}).get("cvssV3_severity")
             if severity not in SEVERITIES:
@@ -202,6 +224,9 @@ def collect(root, context, transfer, diagnostic_path=None):
             for purl in purls:
                 package = package_by_purl[purl]
                 finding = {"service": service, "cve": cve, "purl": purl, "packageName": package.get("name"), "installedVersion": package.get("version"), "severity": severity, "fixedVersion": rule.get("properties", {}).get("fixed_version"), "manifestDigest": identity["manifestDigest"], "configDigest": identity["configDigest"], "sqliteCliPaths": identity["sqliteCliPaths"], "sqliteCliCandidates": identity.get("sqliteCliCandidates", []), "sqlitePackageInstalled": identity.get("apkPackages", {}).get("sqlite") is not None, "sqliteInspectionComplete": identity.get("sqliteInspectionComplete") is True}
+                if cve in sarif.PUBLIC_ADVISORIES:
+                    finding.update(cve=None, advisoryId=cve, advisoryNamespace="OVE", aliases=[],
+                                   supplierAdvisory=sarif.PUBLIC_ADVISORIES[cve]["supplierAdvisory"])
                 evidence_hash = protected_evidence(finding, identity, context)
                 if evidence_hash is not None:
                     finding["evidenceSha256"] = evidence_hash
@@ -213,6 +238,8 @@ def collect(root, context, transfer, diagnostic_path=None):
                     flagged[key] = finding
         reports[service] = {"identity": identity, "packageCount": len(packages), "packages": [{k: p.get(k) for k in ("type", "name", "version", "purl")} for p in packages], "findings": findings}
     if sarif_errors:
+        if diagnostic_path is not None:
+            sarif.write_diagnostic(diagnostic_path, diagnostics)
         raise sarif.Rejected(sarif_errors)
     return reports, flagged
 
@@ -237,7 +264,8 @@ def review(flagged, context, transfer, event):
     for item in decisions["decisions"]:
         if not isinstance(item, dict):
             fail("disposition item invalid")
-        key = (item.get("service"), item.get("cve"), item.get("purl"))
+        advisory = finding_id(item)
+        key = (item.get("service"), advisory, item.get("purl"))
         finding = flagged.get(key)
         if not finding or key in accepted:
             fail("unexpected or duplicate disposition")
@@ -245,6 +273,14 @@ def review(flagged, context, transfer, event):
             fail("disposition digest mismatch")
         if item.get("packageName") != finding["packageName"] or item.get("installedVersion") != finding["installedVersion"]:
             fail("disposition package/version mismatch")
+        if advisory in sarif.PUBLIC_ADVISORIES:
+            public = sarif.PUBLIC_ADVISORIES[advisory]
+            if (item.get("supplierAdvisory") != public["supplierAdvisory"]
+                    or item.get("evidenceSha256") != finding.get("evidenceSha256")):
+                fail("public advisory lacks exact supplier/protected evidence")
+            if (item.get("status") == "FIXED"
+                    and finding["installedVersion"] != public["verifiedFixedVersion"]):
+                fail("public advisory fix not verified for this package version")
         if (item["cve"] == "CVE-2026-119586" and item.get("status") == "NOT_AFFECTED"
                 and (not finding.get("sqliteInspectionComplete")
                      or finding["sqliteCliPaths"] or finding["sqliteCliCandidates"]

@@ -24,6 +24,7 @@ sarif = report.sarif
 IDENTITY = {"manifestDigest": "sha256:" + "1" * 64, "configDigest": "sha256:" + "2" * 64}
 PURL = "pkg:apk/alpine/synthetic@1-r0"
 CVE = "CVE-2099-0001"  # Public-format identifier, synthetic and not an advisory claim.
+OVE = "OVE-20261229-0001"  # Published advisory; all packages/digests below remain synthetic.
 
 
 def document(severity="MEDIUM", purl=PURL):
@@ -204,7 +205,7 @@ class SarifDiagnosticTest(unittest.TestCase):
     def test_diagnostic_validator_has_closed_fields_and_fixed_incomplete_state(self):
         evidence = sarif.Evidence("backend", {"manifestDigest": "/secret", "configDigest": []})
         evidence.add("RESULT_ID_NOT_CVE", "secret")
-        value = {"schemaVersion": 1, "kind": "incomplete_sarif_diagnostic", "auditComplete": False,
+        value = {"schemaVersion": 2, "kind": "incomplete_sarif_diagnostic", "auditComplete": False,
                  "dispositionsEvaluated": False, "services": [evidence.data]}
         sarif.validate(value)
         self.assertIsNone(value["services"][0]["manifestDigest"])
@@ -215,6 +216,146 @@ class SarifDiagnosticTest(unittest.TestCase):
             altered = copy.deepcopy(value)
             mutate(altered)
             with self.assertRaises(ValueError): sarif.validate(altered)
+
+
+class PublicAdvisoryTest(unittest.TestCase):
+    rejected = SarifDiagnosticTest.rejected
+    def test_public_ove_exact_hash_and_no_cve_alias(self):
+        self.assertEqual(hashlib.sha256(OVE.encode()).hexdigest(),
+                         "397a95531db433318941516f064ad9870c25f4c9729f7b54aaceb7da87df134d")
+        self.assertEqual(sarif.PUBLIC_ADVISORIES[OVE]["namespace"], "OVE")
+        self.assertEqual(sarif.PUBLIC_ADVISORIES[OVE]["aliases"], [])
+        self.assertEqual(sarif.identifier(OVE)["publicId"], OVE)
+
+    def ove_document(self):
+        value = document()
+        value["runs"][0]["tool"]["driver"]["rules"][0]["id"] = OVE
+        value["runs"][0]["results"][0]["ruleId"] = OVE
+        return value
+
+    def test_only_verified_ove_and_musl_inventory_are_accepted(self):
+        inventory = {PURL: {"type": "apk", "name": "musl"}}
+        rules, results = sarif.parse(self.ove_document(), "backend", IDENTITY, inventory)
+        self.assertEqual(set(rules), {OVE})
+        self.assertEqual(results[0]["ruleId"], OVE)
+        for value in ("OVE-20990101-0001", OVE + "\n", "SECRET-0000000000"):
+            data = self.ove_document()
+            data["runs"][0]["tool"]["driver"]["rules"][0]["id"] = value
+            data["runs"][0]["results"][0]["ruleId"] = value
+            self.rejected(data, "RESULT_ID_NOT_CVE")
+        for service, packages in (("migrations", inventory), ("frontend", {PURL: {"type": "apk", "name": "wrong"}})):
+            with self.assertRaises(sarif.Rejected):
+                sarif.parse(self.ove_document(), service, IDENTITY, packages)
+
+    def test_scanner_aliases_never_establish_public_aliases(self):
+        for aliases in ([CVE], [CVE, "CVE-2099-0002"], None, "secret", {}, ["secret\n/path"]):
+            data = self.ove_document()
+            data["runs"][0]["tool"]["driver"]["rules"][0]["properties"]["aliases"] = aliases
+            self.rejected(data, "RULE_ALIAS_UNVERIFIED")
+
+    def test_public_advisory_without_a_result_is_not_silently_dropped(self):
+        data = self.ove_document()
+        data["runs"][0]["results"] = []
+        service = self.rejected(data, "RULE_ADVISORY_RESULT_MISSING")
+        self.assertEqual(service["retainedResults"], [])
+
+    def test_valid_unversioned_purl_and_encoded_scope_match_inventory(self):
+        for purl in ("pkg:npm/%40example/example", "pkg:maven/org.example/library@1.0#subdir"):
+            rules, _ = sarif.parse(document(purl=purl), "backend", IDENTITY, {purl: {}})
+            self.assertEqual(rules[CVE]["properties"]["purls"], [purl])
+
+    def test_public_advisory_rejects_malicious_fixed_version_without_exporting_it(self):
+        for fixed in ({"secret": "private"}, ["secret"], "1-r0\n::error::secret", "secret" * 100):
+            data = self.ove_document()
+            data["runs"][0]["tool"]["driver"]["rules"][0]["properties"]["fixed_version"] = fixed
+            service = self.rejected(data, "RULE_FIXED_VERSION_INVALID")
+            self.assertNotIn("secret", json.dumps(service))
+            self.assertEqual(service["retainedResults"], [])
+
+    def test_duplicate_results_are_rejected_at_every_severity(self):
+        for severity in sarif.SEVERITIES:
+            data = document(severity)
+            data["runs"][0]["results"] *= 2
+            service = self.rejected(data, "RESULT_DUPLICATE")
+            self.assertEqual(service["retainedResults"], [])
+
+    def test_invalid_purl_is_rejected_even_if_present_in_inventory(self):
+        for purl in ("/private/key", "pkg:apk/name@", "pkg:npm/%xx", PURL + "\nsecret", "pkg:x/" + "a" * 2049):
+            with self.assertRaises(sarif.Rejected) as caught:
+                sarif.parse(document(purl=purl), "backend", IDENTITY, {purl: {}})
+            self.assertIn("RULE_PURLS_INVALID", {e["code"] for e in caught.exception.services[0]["errors"]})
+            self.assertEqual(caught.exception.services[0]["retainedResults"], [])
+
+    def test_unknown_identifier_retains_valid_record_without_approving_partial_collection(self):
+        data = document("HIGH")
+        run = data["runs"][0]
+        run["tool"]["driver"]["rules"].append({"id": "private unknown", "properties": {"secret": "/private/key"}})
+        run["results"].append({"ruleId": "private unknown", "message": {"text": "::error::secret"}})
+        service = self.rejected(data, "RULE_ID_NOT_CVE")
+        self.assertEqual(service["retainedResults"], [{"ruleIndex": 0, "resultIndex": 0,
+            "identifier": CVE, "namespace": "CVE", "severity": "HIGH",
+            "purlSha256": [hashlib.sha256(PURL.encode()).hexdigest()]}])
+        encoded = json.dumps(service)
+        for forbidden in ("private unknown", "secret", PURL, "::error::", "/private/key"):
+            self.assertNotIn(forbidden, encoded)
+
+    def test_partial_records_are_bounded_and_ambiguous_rules_not_retained(self):
+        data = document()
+        run = data["runs"][0]
+        run["tool"]["driver"]["rules"] = [{"id": f"CVE-2099-{i:04}", "properties": {
+            "cvssV3_severity": "HIGH", "purls": [PURL]}} for i in range(sarif.MAX_RETAINED + 12)]
+        run["results"] = [{"ruleId": r["id"]} for r in run["tool"]["driver"]["rules"]]
+        run["results"].append({"ruleId": "unknown"})
+        service = self.rejected(data, "RESULT_ID_NOT_CVE")
+        self.assertEqual(len(service["retainedResults"]), sarif.MAX_RETAINED)
+        self.assertTrue(service["retainedResultsTruncated"])
+        run["tool"]["driver"]["rules"] = [run["tool"]["driver"]["rules"][0]] * 2
+        run["results"] = [{"ruleId": "CVE-2099-0000"}]
+        service = self.rejected(data, "RULE_DUPLICATE")
+        self.assertEqual(service["retainedResults"], [])
+
+    def test_schema_v2_rejects_partial_record_injection_and_complete_claims(self):
+        data = document()
+        data["runs"][0]["results"].append({"ruleId": "unknown"})
+        service = self.rejected(data, "RESULT_ID_NOT_CVE")
+        value = {"schemaVersion": 2, "kind": "incomplete_sarif_diagnostic", "auditComplete": False,
+                 "dispositionsEvaluated": False, "services": [service]}
+        for field, payload in (("identifier", "secret"), ("namespace", "OTHER"), ("severity", "UNKNOWN"),
+                               ("purlSha256", [PURL]), ("ruleIndex", True), ("message", "secret")):
+            bad = copy.deepcopy(value)
+            bad["services"][0]["retainedResults"][0][field] = payload
+            with self.assertRaises(ValueError): sarif.validate(bad)
+        bad = copy.deepcopy(value)
+        bad["services"][0]["retainedResults"] *= 2
+        with self.assertRaises(ValueError): sarif.validate(bad)
+
+    def test_schema_v1_historical_diagnostics_remain_readable(self):
+        service = self.rejected({"version": "invalid"}, "SARIF_VERSION_UNSUPPORTED")
+        del service["retainedResults"]
+        del service["retainedResultsTruncated"]
+        sarif.validate({"schemaVersion": 1, "kind": "incomplete_sarif_diagnostic", "auditComplete": False,
+                        "dispositionsEvaluated": False, "services": [service]})
+
+    def test_byte_budget_preserves_errors_and_explicitly_marks_partial_record_truncation(self):
+        services = []
+        for name in sarif.SERVICES:
+            evidence = sarif.Evidence(name, IDENTITY)
+            for i in range(sarif.MAX_ERRORS):
+                evidence.add("RESULT_ID_NOT_CVE", "unknown" + str(i))
+            evidence.data["retainedResults"] = [{"ruleIndex": i, "resultIndex": i,
+                "identifier": "CVE-2099-" + str(i), "namespace": "CVE", "severity": "HIGH",
+                "purlSha256": ["a" * 64] * 4} for i in range(sarif.MAX_RETAINED)]
+            services.append(evidence.data)
+        untouched = copy.deepcopy(services)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "partial.json"
+            sarif.write_diagnostic(path, services)
+            saved = json.loads(path.read_text())
+            sarif.validate(saved)
+            self.assertLessEqual(path.stat().st_size, sarif.MAX_DIAGNOSTIC)
+            self.assertTrue(all(s["retainedResultsTruncated"] for s in saved["services"]))
+            self.assertTrue(all(len(s["errors"]) == sarif.MAX_ERRORS for s in saved["services"]))
+            self.assertEqual(services, untouched)
 
 
 def fixture(root, severity="MEDIUM"):
@@ -285,7 +426,7 @@ class CollectorIntegrationTest(unittest.TestCase):
             path = root / "scout-diagnostic.json"
             diagnostic = json.loads(path.read_text())
             sarif.validate(diagnostic)
-            self.assertEqual({s["service"] for s in diagnostic["services"]}, set(ids))
+            self.assertEqual({s["service"] for s in diagnostic["services"] if s["errors"]}, set(ids))
             exported = {e["identifier"]["publicId"] for s in diagnostic["services"] for e in s["errors"]}
             self.assertEqual(exported, set(ids["backend"] + ids["frontend"]))
             for raw in root.glob("*.sarif.json"): raw.unlink()
@@ -339,6 +480,96 @@ class CollectorIntegrationTest(unittest.TestCase):
                     process = self.invoke(root, json.dumps(value))
                     self.assertNotEqual(process.returncode, 0)
                     self.assertEqual(json.loads((root / "scout-report.json").read_text())["dispositions"], [])
+
+    def test_public_ove_preserves_identity_and_requires_explicit_bound_owner_decision(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            context, transfer = fixture(root)
+            identity_path = root / "identity-backend.json"
+            identity = json.loads(identity_path.read_text())
+            identity.update(service="backend", filesystemSha256="6" * 64, apkDatabaseSha256="7" * 64)
+            identity["apkPackages"]["musl"]["V"] = "1.2.6-r5"
+            identity["packageProof"].update(helper={"synthetic": True}, keySha256=["8" * 64])
+            identity["packageProof"]["packages"]["musl"].update(version="1.2.6-r5", apkSha256="9" * 64)
+            identity_path.write_text(json.dumps(identity))
+            sbom_path = root / "scout-backend.sbom.json"
+            sbom = json.loads(sbom_path.read_text().replace("1.2.6-r3", "1.2.6-r5"))
+            sbom_path.write_text(json.dumps(sbom))
+            purl = sbom["artifacts"][0]["purl"]
+            data = document("HIGH", purl)
+            data["runs"][0]["tool"]["driver"]["rules"][0]["id"] = OVE
+            data["runs"][0]["results"][0]["ruleId"] = OVE
+            (root / "scout-backend.sarif.json").write_text(json.dumps(data))
+            process = self.invoke(root)
+            self.assertNotEqual(process.returncode, 0)
+            self.assertIn("require explicit owner dispositions", process.stderr)
+            output = json.loads((root / "scout-report.json").read_text())
+            finding = output["reports"]["backend"]["findings"][0]
+            self.assertEqual((finding["cve"], finding["advisoryId"], finding["advisoryNamespace"], finding["aliases"]),
+                             (None, OVE, "OVE", []))
+            self.assertEqual(output["dispositions"], [])
+            self.assertEqual(len(finding["evidenceSha256"]), 64)
+            decision = {k: finding[k] for k in ("service", "cve", "advisoryId", "advisoryNamespace", "aliases",
+                "purl", "packageName", "installedVersion", "manifestDigest", "configDigest", "evidenceSha256", "supplierAdvisory")}
+            decision.update(status="FIXED", reason="Synthetic gate test only; not a real security decision.")
+            payload = {**context, "reviewer": "uaikauaa", "decisions": [decision]}
+            # This is a local synthetic contract test, not submission of a decision.
+            process = self.invoke(root, json.dumps(payload))
+            self.assertEqual(process.returncode, 0, process.stderr)
+            for field, value in (("advisoryId", "OVE-20990101-0001"), ("advisoryNamespace", "CVE"),
+                                  ("cve", CVE), ("aliases", [CVE]), ("evidenceSha256", "a" * 64),
+                                  ("installedVersion", "1.2.6-r3"),
+                                  ("supplierAdvisory", "https://example.invalid/"),
+                                  ("configDigest", "sha256:" + "0" * 64), ("status", "ACCEPTED_RISK")):
+                altered = copy.deepcopy(payload)
+                altered["decisions"][0][field] = value
+                with self.subTest(field=field):
+                    self.assertNotEqual(self.invoke(root, json.dumps(altered)).returncode, 0)
+            for decisions in ([], [decision, decision], [decision, {**decision, "advisoryId": "OVE-20990101-0001"}]):
+                altered = {**payload, "decisions": decisions}
+                self.assertNotEqual(self.invoke(root, json.dumps(altered)).returncode, 0)
+            wrong_namespace = {k: v for k, v in decision.items() if k not in ("advisoryId", "advisoryNamespace", "aliases")}
+            wrong_namespace["cve"] = OVE
+            self.assertNotEqual(self.invoke(root, json.dumps({**payload, "decisions": [wrong_namespace]})).returncode, 0)
+            # Even matching signed evidence does not prove an affected revision fixed.
+            affected = {**finding, "installedVersion": "1.2.6-r3"}
+            affected_decision = {**decision, "installedVersion": "1.2.6-r3"}
+            flagged = {("backend", OVE, purl): affected}
+            with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch",
+                                         "GITHUB_ACTOR": "uaikauaa", "GITHUB_REF": "refs/heads/main"}):
+                with self.assertRaisesRegex(SystemExit, "fix not verified"):
+                    report.review(flagged, context, transfer,
+                                  {"inputs": {"dispositions": json.dumps({**payload, "decisions": [affected_decision]})}})
+
+    def test_failed_report_write_cannot_approve_collection(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root)
+            (root / "scout-report.json").mkdir()
+            result = self.invoke(root)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((root / "scout-report.json").is_file())
+            self.assertFalse((root / "scout-diagnostic.json").exists())
+
+    def test_partial_known_findings_in_all_services_survive_unknown_id_and_cleanup(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root, "HIGH")
+            path = root / "scout-backend.sarif.json"
+            data = json.loads(path.read_text())
+            data["runs"][0]["results"].append({"ruleId": "private unknown"})
+            path.write_text(json.dumps(data))
+            process = self.invoke(root)
+            self.assertNotEqual(process.returncode, 0)
+            self.assertFalse((root / "scout-report.json").exists())
+            diagnostic_path = root / "scout-diagnostic.json"
+            diagnostic = json.loads(diagnostic_path.read_text())
+            sarif.validate(diagnostic)
+            self.assertEqual(len(diagnostic["services"]), 3)
+            self.assertTrue(all(s["retainedResults"][0]["identifier"] == CVE for s in diagnostic["services"]))
+            for raw in root.glob("*.sarif.json"): raw.unlink()
+            self.assertTrue(diagnostic_path.exists())
+            self.assertNotIn("private unknown", diagnostic_path.read_text())
 
 
 if __name__ == "__main__":
