@@ -47,7 +47,7 @@ def main():
                 (proof / "extracted" / package).mkdir(parents=True)
         finally:
             os.umask(previous_umask)
-        package_path = proof / "musl-1.2.6-r3.apk"
+        package_path = proof / f"musl-{apk.PACKAGES['musl'][0]}.apk"
         print(
             "proof owner uid/gid/mode:",
             proof.stat().st_uid, proof.stat().st_gid,
@@ -81,7 +81,7 @@ def main():
         (wrong_keys / next(iter(apk.KEYS))).write_text("invalid public key\n")
         rejected("invalid Alpine trust key", lambda: apk.helper(
             proof, "apk", "--keys-dir", "/proof/wrong-keys", "verify",
-            "/proof/musl-1.2.6-r3.apk"
+            f"/proof/{package_path.name}"
         ))
 
         package_path.chmod(0)
@@ -97,6 +97,7 @@ def main():
         identity_path = Path(temp) / "identity.json"
         identity = {
             "service": "backend", "filesystemInspected": True,
+            "alpineRelease": "3.24.3", "architecture": "x86_64",
             "apkPackages": {
                 package: {"P": package, "V": version, "A": "x86_64", "o": package}
                 for package, (version, _) in apk.PACKAGES.items()
