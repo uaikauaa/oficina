@@ -1,5 +1,68 @@
 # Diagnostico SARIF incompleto e fail-closed
 
+## Reconciliacao local de 2027-01-01
+
+O identificador rejeitado no run 53054170870 foi identificado por comparacao
+exata do hash com IDs ja publicados no SecDB oficial do Alpine, sem enumerar
+valores privados: `OVE-20261229-0001` (17 caracteres), SHA-256
+`397a95531db433318941516f064ad9870c25f4c9729f7b54aaceb7da87df134d`.
+A divulgacao do mantenedor do musl e o SecDB corroboram o namespace OVE e o
+pacote musl. A especificacao SARIF nao exige IDs CVE; a restricao era do coletor.
+O repositorio publico scout-cli v1.29.0 nao contem o codigo do serializador SARIF.
+Nao foi reproduzido localmente o SARIF bruto historico, que foi limpo no runner.
+
+Fontes primarias adicionais:
+- [Aviso do mantenedor do musl](https://www.openwall.com/lists/oss-security/2026/12/30/3)
+- [SecDB Alpine 3.24 main](https://secdb.alpinelinux.org/v3.24/main.json)
+- [APKBUILD musl Alpine 3.24](https://github.com/alpinelinux/aports/blob/3.24-stable/main/musl/APKBUILD)
+- [Politica OVE](https://www.openwall.com/ove/)
+- [Fontes do Scout](https://docs.docker.com/scout/deep-dive/advisory-db-sources/)
+
+OVEs sao emitidos sem verificar a vulnerabilidade. Por isso, somente o advisory
+exato corroborado acima integra PUBLIC_ADVISORIES; nenhum regex generico OVE
+nem outro namespace novo e aceito. A catalogacao identifica uma vulnerabilidade,
+nao significa FIXED, NOT_AFFECTED ou aceite de risco. O SecDB registra a correcao
+em musl 1.2.6-r5; esta alteracao nao atualiza musl nem qualifica novas imagens.
+
+Para esse advisory, o coletor exige pacote musl APK, inventario correspondente e
+as mesmas verificacoes de Alpine, arquitetura, versao, binario e APK autenticado.
+O achado conserva advisoryId, advisoryNamespace=OVE, aliases=[] e cve=null.
+Nenhum alias CVE foi confirmado pelas fontes preservadas; aliases SARIF nao
+vazios sao rejeitados. Novos aliases exigem corroboracao publica e revisao do
+catalogo, sem inferencia automatica. Severidade desconhecida continua invalida.
+
+Achados HIGH/CRITICAL/UNSPECIFIED exigem decisao explicita do proprietario,
+vinculada a advisoryId/namespace/aliases, PURL, pacote/versao, manifest/config,
+contexto da origem, fornecedor exato e hash da inspecao protegida. O contrato
+CVE e seus hashes preexistentes permanecem inalterados. As 13 decisoes antigas
+nao satisfazem nem sao transferidas ao novo advisory. Regras e resultados
+duplicados reprovam, inclusive quando a severidade nao e bloqueante.
+
+### Diagnostico schemaVersion 2
+
+Se qualquer regra continuar invalida, nao se produz auditoria valida nem se
+avaliam disposicoes. O mesmo scout-diagnostic.json pode preservar, por servico,
+ate 64 retainedResults com ID CVE ou o OVE exato, namespace, severidade
+enumerada, indices e ate quatro hashes SHA-256 de PURLs previamente validados
+no inventario. Nao inclui nomes/versoes arbitrarios, PURLs em claro, aliases
+nao confiaveis, mensagens ou caminhos. Nao e um SBOM parcial exportado.
+
+retainedResultsTruncated informa omissao por limite de registros ou pelo teto
+global de bytes. O escritor preserva todos os erros limitados e remove registros
+diagnosticos excedentes de forma explicita ate respeitar o teto. Regras ambiguas, resultados
+duplicados, referencias invalidas, severidades desconhecidas e PURLs invalidos
+nao entram nessa lista; seus erros continuam bloqueantes. A lista e evidencia
+parcial, nao matriz completa, nem prova de ausencia de outros achados.
+Servicos sem erro podem aparecer para preservar registros validos; o documento
+deve conter ao menos um erro e continua auditComplete=false e
+dispositionsEvaluated=false. O tamanho total continua limitado a 32.768 bytes.
+O validador le tambem o schema 1 historico, com seu conjunto fechado de campos.
+
+Nenhum workflow, nome, retencao ou allowlist de upload foi alterado. O gate
+permanece fail-closed, inclusive quando so parte dos registros e preservada.
+As secoes seguintes documentam o baseline schema 1; os campos adicionais e
+o advisory exato descritos acima sao as unicas extensoes desta revisao.
+
 O Docker Scout 1.29.0 e fixado por checksum no workflow protegido. Seu comando
 `cves --format sarif --output ...` exporta SARIF; a documentacao nao garante que
 todos os identificadores de advisories sejam CVEs. SARIF 2.1.0 permite IDs opacos

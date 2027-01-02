@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fail-closed Scout SARIF subset and bounded, content-free rejection evidence."""
 import hashlib
+import copy
 import json
 import os
 from pathlib import Path
@@ -14,11 +15,40 @@ MAX_ID = 128
 MAX_DEPTH = 64
 MAX_ERRORS = 16
 MAX_DIAGNOSTIC = 32_768
+MAX_RETAINED = 64
+MAX_RETAINED_PURLS = 4
 SERVICES = ("backend", "frontend", "migrations")
 CVE = re.compile(r"CVE-[0-9]{4}-[0-9]+\Z", re.ASCII)
 PUBLIC_ID = re.compile(r"(?:CVE-[0-9]{4}-[0-9]+|GHSA-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}|ALPINE-[0-9]+)\Z", re.ASCII)
 SHA = re.compile(r"[a-f0-9]{64}\Z", re.ASCII)
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}\Z", re.ASCII)
+# Exact public advisory, independently present in Alpine 3.24 SecDB and the
+# musl maintainer's disclosure. This is not permission to accept arbitrary OVEs.
+PUBLIC_ADVISORIES = {
+    "OVE-20261229-0001": {
+        "namespace": "OVE", "aliases": [], "package": "musl",
+        "supplierAdvisory": "https://www.openwall.com/lists/oss-security/2026/12/30/3",
+        "distributionAdvisory": "https://secdb.alpinelinux.org/v3.24/main.json",
+    },
+}
+
+
+def supported_id(value):
+    return type(value) is str and len(value) <= MAX_ID and (CVE.fullmatch(value) or value in PUBLIC_ADVISORIES)
+
+
+def public_id(value):
+    return type(value) is str and len(value) <= MAX_ID and (PUBLIC_ID.fullmatch(value) or value in PUBLIC_ADVISORIES)
+
+
+def valid_purl(value):
+    # Strictly bounded textual PURL envelope, in addition to exact SBOM membership.
+    # This is not a substitute for matching the signed Alpine inventory.
+    return (type(value) is str and len(value) <= 2048 and
+            re.fullmatch(r"pkg:[a-z][a-z0-9.+-]*/[A-Za-z0-9._~%/+@:=?&#-]+", value, re.ASCII)
+            and "@" in value.split("?", 1)[0] and not value.split("?", 1)[0].endswith("@"))
+
+
 SEVERITIES = {"CRITICAL", "HIGH", "MEDIUM", "LOW", "UNSPECIFIED"}
 CODES = {
     "SARIF_UNREADABLE", "SARIF_TOO_LARGE", "SARIF_TOO_COMPLEX", "SARIF_MALFORMED_JSON", "SARIF_ROOT_INVALID",
@@ -30,6 +60,7 @@ CODES = {
     "RULE_ID_NOT_CVE", "RESULT_ID_NOT_CVE", "RULE_DUPLICATE", "RESULT_RULE_MISSING",
     "RULE_PROPERTIES_INVALID", "RULE_SEVERITY_INVALID", "RULE_PURLS_INVALID",
     "RULE_PURL_NOT_IN_INVENTORY", "RESULT_REFERENCE_UNSUPPORTED", "RESULT_INDEX_INVALID",
+    "RULE_ADVISORY_PACKAGE_INVALID", "RULE_ALIAS_UNVERIFIED", "RULE_FIXED_VERSION_INVALID", "RESULT_DUPLICATE",
 }
 MISSING = object()
 
@@ -49,7 +80,7 @@ def identifier(value):
     if type(value) is str:
         result["length"] = len(value)
         result["sha256"] = hashlib.sha256(value.encode("utf-8", errors="surrogatepass")).hexdigest()
-        if len(value) <= MAX_ID and PUBLIC_ID.fullmatch(value):
+        if public_id(value):
             result["publicId"] = value
     return result
 
@@ -61,7 +92,8 @@ class Evidence:
         self.data = {"service": service,
                      **{key: identity.get(key) if type(identity.get(key)) is str and DIGEST.fullmatch(identity[key]) else None
                         for key in ("manifestDigest", "configDigest")},
-                     "ruleCount": None, "resultCount": None, "errors": [], "truncated": False}
+                     "ruleCount": None, "resultCount": None, "errors": [], "truncated": False,
+                     "retainedResults": [], "retainedResultsTruncated": False}
 
     def add(self, code, value=MISSING, *, rule=None, result=None, matching=None):
         if len(self.data["errors"]) == MAX_ERRORS:
@@ -77,7 +109,7 @@ class Evidence:
     def check_id(self, value, prefix, **position):
         suffix = ("MISSING" if value is MISSING else "NULL" if value is None else
                   "TYPE" if type(value) is not str else "EMPTY" if not value else
-                  "TOO_LONG" if len(value) > MAX_ID else "NOT_CVE" if not CVE.fullmatch(value) else None)
+                  "TOO_LONG" if len(value) > MAX_ID else "NOT_CVE" if not supported_id(value) else None)
         if suffix:
             self.add(prefix + "_ID_" + suffix, value, **position)
             return False
@@ -130,8 +162,10 @@ def load(path, service, identity):
         evidence.stop("SARIF_MALFORMED_JSON")
 
 
-def parse(document, service, identity, inventory):
+def parse(document, service, identity, inventory, diagnostics=None):
     evidence = Evidence(service, identity)
+    if diagnostics is not None:
+        diagnostics.append(evidence.data)
     if type(document) is not dict:
         evidence.stop("SARIF_ROOT_INVALID")
     if document.get("version") != "2.1.0":
@@ -172,19 +206,39 @@ def parse(document, service, identity, inventory):
         if type(severity) is not str or severity not in SEVERITIES:
             evidence.add("RULE_SEVERITY_INVALID", value, rule=index)
         purls = properties.get("purls")
-        if type(purls) is not list or not purls or len(purls) > 1_000 or any(type(p) is not str for p in purls):
+        if type(purls) is not list or not purls or len(purls) > 1_000 or any(not valid_purl(p) for p in purls):
             evidence.add("RULE_PURLS_INVALID", value, rule=index)
         elif any(p not in inventory for p in purls):
             evidence.add("RULE_PURL_NOT_IN_INVENTORY", value, rule=index)
-    # Diagnostic presence only; never use non-CVE identifiers to create findings.
+        if value in PUBLIC_ADVISORIES:
+            # Never infer aliases from SARIF. A future public alias requires an
+            # independently reviewed catalog change, not scanner-supplied text.
+            if properties.get("aliases", []) != []:
+                evidence.add("RULE_ALIAS_UNVERIFIED", value, rule=index)
+            fixed = properties.get("fixed_version")
+            if fixed is not None and (type(fixed) is not str or not re.fullmatch(r"[0-9][0-9A-Za-z.+:~_-]{0,63}", fixed, re.ASCII)):
+                evidence.add("RULE_FIXED_VERSION_INVALID", value, rule=index)
+            if (service == "migrations" or type(purls) is not list or not purls
+                    or any(type(p) is not str or p not in inventory or
+                           inventory[p].get("type") != "apk" or inventory[p].get("name") != "musl"
+                           for p in purls)):
+                evidence.add("RULE_ADVISORY_PACKAGE_INVALID", value, rule=index)
+    # Presence does not confer acceptance on unrecognized identifiers.
     descriptor_ids = {rule["id"] for rule in rules if type(rule) is dict and
                       type(rule.get("id")) is str and len(rule["id"]) <= MAX_ID}
+    seen_results = set()
+    duplicate_results = set()
     for index, result in enumerate(results):
         if type(result) is not dict:
             evidence.add("RESULT_NOT_OBJECT", result=index)
             continue
         value = result.get("ruleId", MISSING)
         matching = value in descriptor_ids if type(value) is str else None
+        if type(value) is str and len(value) <= MAX_ID:
+            if value in seen_results:
+                duplicate_results.add(value)
+                evidence.add("RESULT_DUPLICATE", value, result=index, matching=matching)
+            seen_results.add(value)
         if not evidence.check_id(value, "RESULT", result=index, matching=matching):
             continue
         if value not in by_id:
@@ -194,6 +248,44 @@ def parse(document, service, identity, inventory):
         if "ruleIndex" in result and (type(result["ruleIndex"]) is not int or
                                      result["ruleIndex"] != rule_indexes.get(value)):
             evidence.add("RESULT_INDEX_INVALID", value, result=index, matching=matching)
+    # Diagnostic-only retention: public IDs, enum severity and PURL hashes. No
+    # package text, arbitrary properties, aliases, paths or unrecognized IDs.
+    # Exclude every ambiguous/invalid rule or result, including duplicates whose
+    # second occurrence was beyond the bounded error list.
+    counts = {}
+    for rule in rules:
+        value = rule.get("id") if type(rule) is dict else None
+        if type(value) is str and len(value) <= MAX_ID:
+            counts[value] = counts.get(value, 0) + 1
+    for index, result in enumerate(results):
+        if type(result) is not dict:
+            continue
+        value = result.get("ruleId")
+        if not supported_id(value) or counts.get(value) != 1 or value in duplicate_results:
+            continue
+        rule = by_id[value]
+        props = rule.get("properties")
+        if (type(props) is not dict or type(props.get("cvssV3_severity")) is not str
+                or props["cvssV3_severity"] not in SEVERITIES or "rule" in result
+                or ("ruleIndex" in result and (type(result["ruleIndex"]) is not int
+                                               or result["ruleIndex"] != rule_indexes[value]))):
+            continue
+        purls = props.get("purls")
+        if (type(purls) is not list or not purls or len(purls) > 1000
+                or any(not valid_purl(p) or p not in inventory for p in purls)):
+            continue
+        if value in PUBLIC_ADVISORIES and (props.get("aliases", []) != [] or service == "migrations"
+                or any(inventory[p].get("type") != "apk" or inventory[p].get("name") != "musl" for p in purls)
+                or (props.get("fixed_version") is not None and
+                    (type(props["fixed_version"]) is not str or not re.fullmatch(r"[0-9][0-9A-Za-z.+:~_-]{0,63}", props["fixed_version"], re.ASCII)))):
+            continue
+        if len(purls) > MAX_RETAINED_PURLS or len(evidence.data["retainedResults"]) == MAX_RETAINED:
+            evidence.data["retainedResultsTruncated"] = True
+            continue
+        evidence.data["retainedResults"].append({"ruleIndex": rule_indexes[value], "resultIndex": index,
+            "identifier": value, "namespace": "CVE" if CVE.fullmatch(value) else PUBLIC_ADVISORIES[value]["namespace"],
+            "severity": props["cvssV3_severity"],
+            "purlSha256": [hashlib.sha256(p.encode()).hexdigest() for p in purls]})
     if evidence.data["errors"]:
         raise Rejected([evidence.data])
     return by_id, results
@@ -208,19 +300,38 @@ def validate(diagnostic):
         return (nullable and value is None) or (type(value) is int and 0 <= value <= MAX_BYTES)
 
     require(type(diagnostic) is dict and set(diagnostic) == {"schemaVersion", "kind", "auditComplete", "dispositionsEvaluated", "services"})
-    require(type(diagnostic["schemaVersion"]) is int and diagnostic["schemaVersion"] == 1)
+    require(type(diagnostic["schemaVersion"]) is int and diagnostic["schemaVersion"] in (1, 2))
     require(diagnostic["kind"] == "incomplete_sarif_diagnostic" and diagnostic["auditComplete"] is False and diagnostic["dispositionsEvaluated"] is False)
     services = diagnostic["services"]
     require(type(services) is list and 1 <= len(services) <= 3)
     seen = set()
     for service in services:
-        require(type(service) is dict and set(service) == {"service", "manifestDigest", "configDigest", "ruleCount", "resultCount", "errors", "truncated"})
+        fields = {"service", "manifestDigest", "configDigest", "ruleCount", "resultCount", "errors", "truncated"}
+        if diagnostic["schemaVersion"] == 2:
+            fields |= {"retainedResults", "retainedResultsTruncated"}
+        require(type(service) is dict and set(service) == fields)
         require(type(service["service"]) is str and service["service"] in SERVICES and service["service"] not in seen)
         seen.add(service["service"])
         for key in ("manifestDigest", "configDigest"):
             require(service[key] is None or (type(service[key]) is str and DIGEST.fullmatch(service[key])))
         require(integer(service["ruleCount"]) and integer(service["resultCount"]) and type(service["truncated"]) is bool)
-        require(type(service["errors"]) is list and 1 <= len(service["errors"]) <= MAX_ERRORS)
+        require(type(service["errors"]) is list and
+                (1 if diagnostic["schemaVersion"] == 1 else 0) <= len(service["errors"]) <= MAX_ERRORS)
+        if diagnostic["schemaVersion"] == 2:
+            require(type(service["retainedResultsTruncated"]) is bool)
+            require(type(service["retainedResults"]) is list and len(service["retainedResults"]) <= MAX_RETAINED)
+            retained_ids = set()
+            for result in service["retainedResults"]:
+                require(type(result) is dict and set(result) == {"ruleIndex", "resultIndex", "identifier", "namespace", "severity", "purlSha256"})
+                value = result["identifier"]
+                require(supported_id(value) and value not in retained_ids)
+                retained_ids.add(value)
+                require(result["namespace"] == ("CVE" if CVE.fullmatch(value) else PUBLIC_ADVISORIES[value]["namespace"]))
+                require(integer(result["ruleIndex"], False) and integer(result["resultIndex"], False))
+                require(type(result["severity"]) is str and result["severity"] in SEVERITIES)
+                hashes = result["purlSha256"]
+                require(type(hashes) is list and 1 <= len(hashes) <= MAX_RETAINED_PURLS)
+                require(all(type(h) is str and SHA.fullmatch(h) for h in hashes))
         for error in service["errors"]:
             require(type(error) is dict and set(error) == {"code", "ruleIndex", "resultIndex", "identifier", "matchingRulePresent"})
             require(type(error["code"]) is str and error["code"] in CODES)
@@ -234,14 +345,24 @@ def validate(diagnostic):
             else:
                 require(ident["length"] is None and ident["sha256"] is None and ident["publicId"] is None)
             if ident["publicId"] is not None:
-                require(type(ident["publicId"]) is str and len(ident["publicId"]) <= MAX_ID and PUBLIC_ID.fullmatch(ident["publicId"]))
+                require(public_id(ident["publicId"]))
                 require(ident["length"] == len(ident["publicId"]) and ident["sha256"] == hashlib.sha256(ident["publicId"].encode()).hexdigest())
+    require(any(s["errors"] for s in services))
     require(len(json.dumps(diagnostic, ensure_ascii=True).encode()) <= MAX_DIAGNOSTIC)
 
 
 def write_diagnostic(path, services):
-    diagnostic = {"schemaVersion": 1, "kind": "incomplete_sarif_diagnostic", "auditComplete": False,
-                  "dispositionsEvaluated": False, "services": services}
+    diagnostic = {"schemaVersion": 2, "kind": "incomplete_sarif_diagnostic", "auditComplete": False,
+                  "dispositionsEvaluated": False, "services": copy.deepcopy(services)}
+    # Keep all bounded errors; consume the remaining byte budget with public
+    # records. Never silently truncate, change acceptance or mutate live evidence.
+    while len(json.dumps(diagnostic, ensure_ascii=True).encode()) + 1 > MAX_DIAGNOSTIC:
+        candidates = [s for s in diagnostic["services"] if s["retainedResults"]]
+        if not candidates:
+            break  # validate still rejects an invalid/oversized diagnostic.
+        service = max(candidates, key=lambda s: len(s["retainedResults"]))
+        service["retainedResults"].pop()
+        service["retainedResultsTruncated"] = True
     validate(diagnostic)
     target = Path(path)
     temporary = None
