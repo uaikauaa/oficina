@@ -137,12 +137,15 @@ def finding_id(finding):
     value = finding.get("advisoryId")
     if value is not None:
         if (type(value) is not str or value not in sarif.PUBLIC_ADVISORIES
-                or finding.get("cve") is not None
+                or "cve" not in finding or finding["cve"] is not None
                 or finding.get("advisoryNamespace") != sarif.PUBLIC_ADVISORIES[value]["namespace"]
                 or finding.get("aliases") != sarif.PUBLIC_ADVISORIES[value]["aliases"]):
             fail("public advisory identity mismatch")
         return value
-    return finding.get("cve")
+    cve = finding.get("cve")
+    if type(cve) is not str or not sarif.CVE.fullmatch(cve) or len(cve) > sarif.MAX_ID:
+        fail("CVE identity mismatch")
+    return cve
 
 
 def collect(root, context, transfer, diagnostic_path=None):
@@ -271,9 +274,13 @@ def review(flagged, context, transfer, event):
         if item.get("packageName") != finding["packageName"] or item.get("installedVersion") != finding["installedVersion"]:
             fail("disposition package/version mismatch")
         if advisory in sarif.PUBLIC_ADVISORIES:
-            if (item.get("supplierAdvisory") != sarif.PUBLIC_ADVISORIES[advisory]["supplierAdvisory"]
+            public = sarif.PUBLIC_ADVISORIES[advisory]
+            if (item.get("supplierAdvisory") != public["supplierAdvisory"]
                     or item.get("evidenceSha256") != finding.get("evidenceSha256")):
                 fail("public advisory lacks exact supplier/protected evidence")
+            if (item.get("status") == "FIXED"
+                    and finding["installedVersion"] != public["verifiedFixedVersion"]):
+                fail("public advisory fix not verified for this package version")
         if (item["cve"] == "CVE-2026-119586" and item.get("status") == "NOT_AFFECTED"
                 and (not finding.get("sqliteInspectionComplete")
                      or finding["sqliteCliPaths"] or finding["sqliteCliCandidates"]

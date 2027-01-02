@@ -27,6 +27,7 @@ DIGEST = re.compile(r"sha256:[a-f0-9]{64}\Z", re.ASCII)
 PUBLIC_ADVISORIES = {
     "OVE-20261229-0001": {
         "namespace": "OVE", "aliases": [], "package": "musl",
+        "verifiedFixedVersion": "1.2.6-r5",
         "supplierAdvisory": "https://www.openwall.com/lists/oss-security/2026/12/30/3",
         "distributionAdvisory": "https://secdb.alpinelinux.org/v3.24/main.json",
     },
@@ -44,9 +45,14 @@ def public_id(value):
 def valid_purl(value):
     # Strictly bounded textual PURL envelope, in addition to exact SBOM membership.
     # This is not a substitute for matching the signed Alpine inventory.
-    return (type(value) is str and len(value) <= 2048 and
-            re.fullmatch(r"pkg:[a-z][a-z0-9.+-]*/[A-Za-z0-9._~%/+@:=?&#-]+", value, re.ASCII)
-            and "@" in value.split("?", 1)[0] and not value.split("?", 1)[0].endswith("@"))
+    if type(value) is not str or len(value) > 2048:
+        return False
+    # PURL versions are optional in the core specification. The APK proof
+    # separately requires the exact installed version for Alpine musl.
+    return re.fullmatch(
+        r"pkg:[a-z][a-z0-9.+-]*/(?:[A-Za-z0-9._~+/=:@?&#-]|%[0-9A-Fa-f]{2})+",
+        value, re.ASCII,
+    ) is not None and not re.split(r"[?#]", value, maxsplit=1)[0].endswith(("/", "@"))
 
 
 SEVERITIES = {"CRITICAL", "HIGH", "MEDIUM", "LOW", "UNSPECIFIED"}
@@ -60,7 +66,8 @@ CODES = {
     "RULE_ID_NOT_CVE", "RESULT_ID_NOT_CVE", "RULE_DUPLICATE", "RESULT_RULE_MISSING",
     "RULE_PROPERTIES_INVALID", "RULE_SEVERITY_INVALID", "RULE_PURLS_INVALID",
     "RULE_PURL_NOT_IN_INVENTORY", "RESULT_REFERENCE_UNSUPPORTED", "RESULT_INDEX_INVALID",
-    "RULE_ADVISORY_PACKAGE_INVALID", "RULE_ALIAS_UNVERIFIED", "RULE_FIXED_VERSION_INVALID", "RESULT_DUPLICATE",
+    "RULE_ADVISORY_PACKAGE_INVALID", "RULE_ALIAS_UNVERIFIED", "RULE_FIXED_VERSION_INVALID",
+    "RULE_ADVISORY_RESULT_MISSING", "RESULT_DUPLICATE",
 }
 MISSING = object()
 
@@ -248,6 +255,9 @@ def parse(document, service, identity, inventory, diagnostics=None):
         if "ruleIndex" in result and (type(result["ruleIndex"]) is not int or
                                      result["ruleIndex"] != rule_indexes.get(value)):
             evidence.add("RESULT_INDEX_INVALID", value, result=index, matching=matching)
+    for advisory in PUBLIC_ADVISORIES:
+        if advisory in by_id and advisory not in seen_results:
+            evidence.add("RULE_ADVISORY_RESULT_MISSING", advisory, rule=rule_indexes[advisory])
     # Diagnostic-only retention: public IDs, enum severity and PURL hashes. No
     # package text, arbitrary properties, aliases, paths or unrecognized IDs.
     # Exclude every ambiguous/invalid rule or result, including duplicates whose

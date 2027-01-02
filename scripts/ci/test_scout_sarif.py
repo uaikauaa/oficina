@@ -253,6 +253,17 @@ class PublicAdvisoryTest(unittest.TestCase):
             data["runs"][0]["tool"]["driver"]["rules"][0]["properties"]["aliases"] = aliases
             self.rejected(data, "RULE_ALIAS_UNVERIFIED")
 
+    def test_public_advisory_without_a_result_is_not_silently_dropped(self):
+        data = self.ove_document()
+        data["runs"][0]["results"] = []
+        service = self.rejected(data, "RULE_ADVISORY_RESULT_MISSING")
+        self.assertEqual(service["retainedResults"], [])
+
+    def test_valid_unversioned_purl_and_encoded_scope_match_inventory(self):
+        for purl in ("pkg:npm/%40example/example", "pkg:maven/org.example/library@1.0#subdir"):
+            rules, _ = sarif.parse(document(purl=purl), "backend", IDENTITY, {purl: {}})
+            self.assertEqual(rules[CVE]["properties"]["purls"], [purl])
+
     def test_public_advisory_rejects_malicious_fixed_version_without_exporting_it(self):
         for fixed in ({"secret": "private"}, ["secret"], "1-r0\n::error::secret", "secret" * 100):
             data = self.ove_document()
@@ -269,7 +280,7 @@ class PublicAdvisoryTest(unittest.TestCase):
             self.assertEqual(service["retainedResults"], [])
 
     def test_invalid_purl_is_rejected_even_if_present_in_inventory(self):
-        for purl in ("/private/key", "pkg:apk/name@", PURL + "\nsecret", "pkg:x/" + "a" * 2049):
+        for purl in ("/private/key", "pkg:apk/name@", "pkg:npm/%xx", PURL + "\nsecret", "pkg:x/" + "a" * 2049):
             with self.assertRaises(sarif.Rejected) as caught:
                 sarif.parse(document(purl=purl), "backend", IDENTITY, {purl: {}})
             self.assertIn("RULE_PURLS_INVALID", {e["code"] for e in caught.exception.services[0]["errors"]})
@@ -477,10 +488,13 @@ class CollectorIntegrationTest(unittest.TestCase):
             identity_path = root / "identity-backend.json"
             identity = json.loads(identity_path.read_text())
             identity.update(service="backend", filesystemSha256="6" * 64, apkDatabaseSha256="7" * 64)
+            identity["apkPackages"]["musl"]["V"] = "1.2.6-r5"
             identity["packageProof"].update(helper={"synthetic": True}, keySha256=["8" * 64])
-            identity["packageProof"]["packages"]["musl"].update(version="1.2.6-r3", apkSha256="9" * 64)
+            identity["packageProof"]["packages"]["musl"].update(version="1.2.6-r5", apkSha256="9" * 64)
             identity_path.write_text(json.dumps(identity))
-            sbom = json.loads((root / "scout-backend.sbom.json").read_text())
+            sbom_path = root / "scout-backend.sbom.json"
+            sbom = json.loads(sbom_path.read_text().replace("1.2.6-r3", "1.2.6-r5"))
+            sbom_path.write_text(json.dumps(sbom))
             purl = sbom["artifacts"][0]["purl"]
             data = document("HIGH", purl)
             data["runs"][0]["tool"]["driver"]["rules"][0]["id"] = OVE
@@ -504,6 +518,7 @@ class CollectorIntegrationTest(unittest.TestCase):
             self.assertEqual(process.returncode, 0, process.stderr)
             for field, value in (("advisoryId", "OVE-20990101-0001"), ("advisoryNamespace", "CVE"),
                                   ("cve", CVE), ("aliases", [CVE]), ("evidenceSha256", "a" * 64),
+                                  ("installedVersion", "1.2.6-r3"),
                                   ("supplierAdvisory", "https://example.invalid/"),
                                   ("configDigest", "sha256:" + "0" * 64), ("status", "ACCEPTED_RISK")):
                 altered = copy.deepcopy(payload)
@@ -513,6 +528,28 @@ class CollectorIntegrationTest(unittest.TestCase):
             for decisions in ([], [decision, decision], [decision, {**decision, "advisoryId": "OVE-20990101-0001"}]):
                 altered = {**payload, "decisions": decisions}
                 self.assertNotEqual(self.invoke(root, json.dumps(altered)).returncode, 0)
+            wrong_namespace = {k: v for k, v in decision.items() if k not in ("advisoryId", "advisoryNamespace", "aliases")}
+            wrong_namespace["cve"] = OVE
+            self.assertNotEqual(self.invoke(root, json.dumps({**payload, "decisions": [wrong_namespace]})).returncode, 0)
+            # Even matching signed evidence does not prove an affected revision fixed.
+            affected = {**finding, "installedVersion": "1.2.6-r3"}
+            affected_decision = {**decision, "installedVersion": "1.2.6-r3"}
+            flagged = {("backend", OVE, purl): affected}
+            with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch",
+                                         "GITHUB_ACTOR": "uaikauaa", "GITHUB_REF": "refs/heads/main"}):
+                with self.assertRaisesRegex(SystemExit, "fix not verified"):
+                    report.review(flagged, context, transfer,
+                                  {"inputs": {"dispositions": json.dumps({**payload, "decisions": [affected_decision]})}})
+
+    def test_failed_report_write_cannot_approve_collection(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root)
+            (root / "scout-report.json").mkdir()
+            result = self.invoke(root)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((root / "scout-report.json").is_file())
+            self.assertFalse((root / "scout-diagnostic.json").exists())
 
     def test_partial_known_findings_in_all_services_survive_unknown_id_and_cleanup(self):
         with tempfile.TemporaryDirectory() as temp:
